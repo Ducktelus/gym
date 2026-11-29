@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#16181d">
+<title>Gym</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<style>
+  :root { --bg:#16181d; --card:#22252c; --line:#30343c; --text:#eceef2; --dim:#9aa0ab; --acc:#4ade80; --bad:#f87171; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--text); font:17px/1.4 system-ui, sans-serif; padding-bottom:110px; }
+  header { position:sticky; top:0; z-index:2; display:flex; align-items:center; gap:8px; padding:14px 16px; background:var(--bg); border-bottom:1px solid var(--line); }
+  header h1 { flex:1; margin:0; font-size:22px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  header .back { font-size:30px; line-height:1; padding:0 8px 4px 0; color:var(--text); text-decoration:none; }
+  main { padding:12px 16px; }
+  a { color:inherit; }
+  button, .btn { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 14px; cursor:pointer; }
+  button.on { background:var(--acc); color:#0b1a10; border-color:var(--acc); }
+  button:disabled { opacity:.3; }
+  button.danger { color:var(--bad); }
+  .primary { background:var(--acc); color:#0b1a10; border-color:var(--acc); font-weight:600; }
+  ul.list { list-style:none; margin:0; padding:0; }
+  ul.list li { display:flex; align-items:center; gap:10px; background:var(--card); border-radius:12px; margin-bottom:8px; min-height:56px; padding:0 14px; }
+  ul.list li > a, ul.list li > .row { flex:1; display:flex; align-items:center; gap:10px; padding:14px 0; text-decoration:none; }
+  .name { flex:1; }
+  .val { color:var(--dim); font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .val b { color:var(--text); font-weight:600; }
+  li.sel { outline:2px solid var(--acc); }
+  .check { width:22px; height:22px; border:2px solid var(--dim); border-radius:6px; flex:none; }
+  li.sel .check { background:var(--acc); border-color:var(--acc); }
+  .arrows button { padding:6px 12px; }
+  .bar { position:fixed; left:0; right:0; bottom:0; display:flex; flex-wrap:wrap; gap:8px; padding:12px 16px calc(12px + env(safe-area-inset-bottom)); background:var(--card); border-top:1px solid var(--line); }
+  .bar .info { width:100%; color:var(--dim); font-size:15px; }
+  .bar button { flex:1; padding:14px 0; font-weight:600; }
+  .add { display:flex; gap:8px; margin-top:12px; }
+  input { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; width:100%; }
+  input:invalid:not(:placeholder-shown) { border-color:var(--bad); }
+  label { display:block; color:var(--dim); font-size:14px; margin:12px 0 4px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; }
+  .actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:18px; }
+  .empty { color:var(--dim); text-align:center; padding:30px 0; }
+  h2 { font-size:16px; color:var(--dim); font-weight:600; margin:28px 0 8px; }
+  figure { margin:0 0 12px; background:var(--card); border-radius:12px; padding:10px; }
+  figcaption { color:var(--dim); font-size:14px; }
+  svg { width:100%; height:auto; display:block; }
+  svg text { fill:var(--dim); font-size:11px; }
+  .log { list-style:none; margin:0; padding:0; font-size:15px; }
+  .log li { display:flex; gap:12px; padding:8px 0; border-bottom:1px solid var(--line); }
+  .log time { color:var(--dim); width:72px; flex:none; font-variant-numeric:tabular-nums; }
+  .up { color:var(--acc); } .down { color:var(--bad); }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script src="app.js"></script>
+</body>
+</html>
