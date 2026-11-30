@@ -1,8 +1,13 @@
-// Daten: { plans: [{ id, name, exercises: [{ id, name, sets, reps, weight, log: [{ t, sets, reps, weight }] }] }] }
+// Daten: { plans: [{ id, name, exercises: [{ id, name, note, sets, reps, weight, log: [{ t, sets, reps, weight }] }] }] }
 const KEY = 'gym';
+const STALL_DAYS = 28; // so lange ohne Änderung = festgefahren (Fortschritts-Seite)
+const D = 864e5;
 let db = load();
 const app = document.getElementById('app');
-let mode = 'view', selected = new Set();
+let mode = 'view', selected = new Set(), suppressClick = false;
+
+const GRIP = '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>';
+const NOTE = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 4h14v11l-5 5H5z"/><path d="M9 9h6M9 13h4"/></svg>';
 
 function load() {
   try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && Array.isArray(d.plans)) return d; } catch {}
@@ -12,9 +17,14 @@ const save = () => localStorage.setItem(KEY, JSON.stringify(db));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const r1 = n => Math.round(n * 10) / 10;
 const kg = n => n.toLocaleString('de-DE', { maximumFractionDigits: 1, useGrouping: false });
+const signed = (n, unit) => `${n > 0 ? '+' : ''}${kg(n)}${unit}`;
 const num = s => Number(String(s).trim().replace(',', '.'));
 const day = t => new Date(t).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' });
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+// Score = geschätztes Maximalgewicht für 1 Wiederholung (Epley). Steigt mit Gewicht und Wdh,
+// und „Wdh hoch, dann Gewicht hoch und Wdh zurück“ zählt trotzdem als Fortschritt.
+// ponytail: bei 0 kg (Körpergewicht) ist der Score 0; eigene Formel, falls solche Übungen dazukommen.
+const score = e => e.weight * (1 + e.reps / 30);
 const same = (a, b) => a.sets === b.sets && a.reps === b.reps && a.weight === b.weight;
 
 // Werte setzen und Änderung protokollieren. Pro Tag bleibt ein Eintrag (dreimal +1 kg = eine Änderung).
@@ -33,11 +43,13 @@ function route() {
   const plan = db.plans.find(p => p.id === a);
   if (page === 'plan' && plan) return planPage(plan);
   if (page === 'ex' && plan) return exPage(plan, plan.exercises.find(e => e.id === b));
+  if (page === 'fortschritt') return progressPage();
   homePage();
 }
 addEventListener('hashchange', () => { mode = 'view'; selected.clear(); route(); });
 
 function homePage() {
+  const any = db.plans.some(p => p.exercises.length);
   app.innerHTML = `
     <header><h1>Trainingspläne</h1></header>
     <main>
@@ -52,7 +64,8 @@ function homePage() {
         <button id="exp">Exportieren</button>
         <label class="btn" style="margin:0;color:var(--text);font-size:inherit">Importieren<input id="imp" type="file" accept=".json,application/json" hidden></label>
       </div>
-    </main>`;
+    </main>
+    ${any ? '<div class="bar"><a class="btn primary" href="#/fortschritt">Fortschritt</a></div>' : ''}`;
   app.querySelector('#add').onsubmit = e => {
     e.preventDefault();
     db.plans.push({ id: uid(), name: e.target.n.value.trim(), exercises: [] });
@@ -77,42 +90,57 @@ function homePage() {
 }
 
 function planPage(plan) {
-  const exs = plan.exercises;
-  const row = (ex, i) => {
-    const val = `<span class="val"><b>${ex.sets} × ${ex.reps}</b> · <b>${kg(ex.weight)}</b> kg</span>`;
-    const name = `<span class="name">${esc(ex.name)}</span>`;
-    if (mode === 'select') return `<li class="${selected.has(ex.id) ? 'sel' : ''}" data-id="${ex.id}"><div class="row"><span class="check"></span>${name}${val}</div></li>`;
-    if (mode === 'sort') return `<li><div class="row">${name}</div><span class="arrows">
-      <button data-mv="${i},-1" ${i ? '' : 'disabled'} aria-label="Nach oben">↑</button>
-      <button data-mv="${i},1" ${i < exs.length - 1 ? '' : 'disabled'} aria-label="Nach unten">↓</button></span></li>`;
-    return `<li><a href="#/ex/${plan.id}/${ex.id}">${name}${val}</a></li>`;
-  };
+  const exs = plan.exercises, sel = mode === 'select';
   app.innerHTML = `
-    <header><a class="back" href="#/" aria-label="Zurück">‹</a><h1>${esc(plan.name)}</h1>
-      ${exs.length ? `<button id="sel" class="${mode === 'select' ? 'on' : ''}">Auswählen</button>
-      <button id="sort" class="${mode === 'sort' ? 'on' : ''}" aria-label="Sortieren">⇅</button>` : ''}
-    </header>
+    <header><a class="back" href="#/" aria-label="Zurück">‹</a><h1>${esc(plan.name)}</h1></header>
     <main>
-      <ul class="list">${exs.map(row).join('')}</ul>
-      ${exs.length ? '' : '<p class="empty">Noch keine Übungen.</p>'}
-      ${mode === 'view' ? `
-        <div class="actions"><a class="btn primary" href="#/ex/${plan.id}/neu" style="text-decoration:none">+ Übung</a></div>
-        <h2>Plan</h2>
-        <div class="actions"><button id="ren">Umbenennen</button><button id="del" class="danger">Plan löschen</button></div>` : ''}
+      <ul class="list" id="exs">${exs.map(ex => `
+        <li class="ex ${selected.has(ex.id) ? 'sel' : ''}" data-id="${ex.id}">
+          ${sel ? '<span class="check"></span>' : `<span class="grip" aria-label="Verschieben">${GRIP}</span>`}
+          <span class="name">${esc(ex.name)}</span>
+          ${ex.note ? `<button class="icon note" aria-label="Notiz anzeigen">${NOTE}</button>` : ''}
+          <span class="val"><b>${ex.sets} × ${ex.reps}</b> · <b>${kg(ex.weight)}</b> kg</span>
+        </li>`).join('')}
+      </ul>
+      ${!exs.length ? '<p class="empty">Noch keine Übungen.</p>' : sel ? '' : '<p class="hint">Lange drücken zum Auswählen · am Griff ziehen zum Verschieben</p>'}
+      ${sel ? '' : '<h2>Plan</h2><div class="actions"><button id="ren">Umbenennen</button><button id="del" class="danger">Plan löschen</button></div>'}
     </main>
-    ${mode === 'select' ? `<div class="bar">
-      <span class="info">${selected.size} von ${exs.length} markiert · <a href="#" id="all">${selected.size === exs.length ? 'keine' : 'alle'}</a></span>
-      <button data-d="0,-1">−1 kg</button><button data-d="0,1">+1 kg</button>
-      <button data-d="-1,0">−1 Wdh</button><button data-d="1,0">+1 Wdh</button></div>` : ''}`;
+    ${sel ? `<div class="bar">
+      <div class="info"><span>${selected.size} von ${exs.length} markiert · <a href="#" id="all">${selected.size === exs.length ? 'keine' : 'alle'}</a></span><button id="done">Fertig</button></div>
+      ${['0,-1|−1 kg', '0,1|+1 kg', '-1,0|−1 Wdh', '1,0|+1 Wdh'].map(s => s.split('|')).map(([d, l]) =>
+        `<button data-d="${d}" ${selected.size ? '' : 'disabled'}>${l}</button>`).join('')}</div>`
+    : `<div class="bar">${exs.length ? '<button id="sel">Auswählen</button>' : ''}<a class="btn primary" href="#/ex/${plan.id}/neu">+ Übung</a></div>`}`;
 
-  const toggle = m => { mode = mode === m ? 'view' : m; selected.clear(); planPage(plan); };
-  app.querySelector('#sel')?.addEventListener('click', () => toggle('select'));
-  app.querySelector('#sort')?.addEventListener('click', () => toggle('sort'));
-  app.querySelectorAll('li[data-id]').forEach(li => li.onclick = () => {
-    const id = li.dataset.id;
-    selected.has(id) ? selected.delete(id) : selected.add(id);
-    planPage(plan);
+  const select = on => { mode = on ? 'select' : 'view'; if (!on) selected.clear(); planPage(plan); };
+  app.querySelector('#sel')?.addEventListener('click', () => select(true));
+  app.querySelector('#done')?.addEventListener('click', () => select(false));
+  const ul = app.querySelector('#exs');
+  ul.oncontextmenu = e => e.preventDefault();
+  ul.querySelectorAll('li').forEach(li => {
+    const ex = exs.find(x => x.id === li.dataset.id);
+    let timer, x0, y0;
+    const stop = () => timer = clearTimeout(timer);
+    li.onpointerdown = e => {
+      suppressClick = false;
+      if (sel || e.target.closest('.grip, .note')) return;
+      x0 = e.clientX; y0 = e.clientY;
+      timer = setTimeout(() => {
+        suppressClick = true; navigator.vibrate?.(20);
+        mode = 'select'; selected = new Set([ex.id]); planPage(plan);
+      }, 450);
+    };
+    li.onpointermove = e => { if (timer && Math.hypot(e.clientX - x0, e.clientY - y0) > 10) stop(); };
+    li.onpointerup = li.onpointercancel = stop;
+    li.onclick = e => {
+      if (suppressClick) return void (suppressClick = false);
+      if (e.target.closest('.grip')) return;
+      if (e.target.closest('.note')) return showNote(ex);
+      if (!sel) return void (location.hash = `#/ex/${plan.id}/${ex.id}`);
+      selected.has(ex.id) ? selected.delete(ex.id) : selected.add(ex.id);
+      planPage(plan);
+    };
   });
+  if (!sel) dragSort(ul, exs, () => { save(); planPage(plan); });
   app.querySelector('#all')?.addEventListener('click', e => {
     e.preventDefault();
     selected = selected.size === exs.length ? new Set() : new Set(exs.map(x => x.id));
@@ -122,11 +150,6 @@ function planPage(plan) {
     const [dr, dk] = b.dataset.d.split(',').map(Number);
     for (const ex of exs) if (selected.has(ex.id))
       setVals(ex, ex.sets, Math.max(1, ex.reps + dr), Math.max(0, r1(ex.weight + dk)));
-    save(); planPage(plan);
-  });
-  app.querySelectorAll('[data-mv]').forEach(b => b.onclick = () => {
-    const [i, d] = b.dataset.mv.split(',').map(Number);
-    [exs[i], exs[i + d]] = [exs[i + d], exs[i]];
     save(); planPage(plan);
   });
   app.querySelector('#ren')?.addEventListener('click', () => {
@@ -139,9 +162,44 @@ function planPage(plan) {
   });
 }
 
+// Am Griff ziehen: die Zeile folgt dem Finger, die anderen rücken nach.
+// ponytail: kein Auto-Scroll und gleich hohe Zeilen angenommen; reicht für Pläne, die auf einen Bildschirm passen.
+function dragSort(ul, list, done) {
+  ul.querySelectorAll('.grip').forEach(g => g.onpointerdown = e => {
+    e.preventDefault();
+    const li = g.closest('li'), items = [...ul.children], from = items.indexOf(li);
+    const h = li.offsetHeight + parseFloat(getComputedStyle(li).marginBottom), y0 = e.clientY;
+    let to = from;
+    g.setPointerCapture(e.pointerId);
+    li.classList.add('drag');
+    g.onpointermove = ev => {
+      const dy = ev.clientY - y0;
+      to = Math.max(0, Math.min(items.length - 1, from + Math.round(dy / h)));
+      li.style.transform = `translateY(${dy}px)`;
+      items.forEach((it, i) => {
+        if (it !== li) it.style.transform = i > from && i <= to ? `translateY(${-h}px)` : i < from && i >= to ? `translateY(${h}px)` : '';
+      });
+    };
+    g.onpointerup = g.onpointercancel = () => {
+      g.onpointermove = g.onpointerup = g.onpointercancel = null;
+      if (to !== from) list.splice(to, 0, list.splice(from, 1)[0]);
+      done();
+    };
+  });
+}
+
+function showNote(ex) {
+  const d = document.createElement('dialog');
+  d.innerHTML = `<h3>${esc(ex.name)}</h3><p>${esc(ex.note)}</p><form method="dialog"><button class="primary">OK</button></form>`;
+  d.onclose = () => d.remove();
+  d.onclick = e => e.target === d && d.close();
+  document.body.append(d);
+  d.showModal();
+}
+
 function exPage(plan, ex) {
   const isNew = !ex;
-  const v = ex || { name: '', sets: 3, reps: 10, weight: '' };
+  const v = ex || { name: '', note: '', sets: 3, reps: 10, weight: '' };
   app.innerHTML = `
     <header><a class="back" href="#/plan/${plan.id}" aria-label="Zurück">‹</a><h1>${isNew ? 'Neue Übung' : esc(v.name)}</h1></header>
     <main>
@@ -152,16 +210,18 @@ function exPage(plan, ex) {
           <div><label for="r">Wdh</label><input id="r" name="r" type="number" inputmode="numeric" min="1" step="1" required value="${v.reps}"></div>
           <div><label for="w">Gewicht kg</label><input id="w" name="w" inputmode="decimal" pattern="\\d{1,4}([.,]\\d)?" required placeholder="0" value="${v.weight === '' ? '' : kg(v.weight)}"></div>
         </div>
-        <div class="actions"><button class="primary" style="flex:1">Speichern</button>
-          ${isNew ? '' : '<button type="button" id="del" class="danger">Löschen</button>'}</div>
+        <label for="no">Notiz</label><textarea id="no" name="no" rows="2" placeholder="z. B. Sitz 4, Lehne 2, enger Griff">${esc(v.note || '')}</textarea>
+        ${isNew ? '' : '<div class="actions"><button type="button" id="del" class="danger">Übung löschen</button></div>'}
       </form>
       ${isNew ? '' : stats(ex)}
-    </main>`;
+    </main>
+    <div class="bar"><button class="primary" form="f">Speichern</button></div>`;
   app.querySelector('#f').onsubmit = e => {
     e.preventDefault();
     const f = e.target;
     const target = ex || { id: uid(), log: [] };
     target.name = f.n.value.trim();
+    target.note = f.no.value.trim();
     setVals(target, num(f.s.value), num(f.r.value), r1(num(f.w.value)));
     if (isNew) plan.exercises.push(target);
     save(); location.hash = `#/plan/${plan.id}`;
@@ -169,6 +229,16 @@ function exPage(plan, ex) {
   app.querySelector('#del')?.addEventListener('click', () => {
     if (!confirm(`„${ex.name}“ und ihren Verlauf löschen?`)) return;
     plan.exercises = plan.exercises.filter(x => x !== ex); save(); location.hash = `#/plan/${plan.id}`;
+  });
+  app.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
+    const log = ex.log, i = +b.dataset.del, isLast = i === log.length - 1;
+    const back = isLast ? log[i - 1] : null;
+    if (!confirm(`Eintrag vom ${day(log[i].t)} löschen?` +
+      (back ? `\nDie aktuellen Werte gehen zurück auf ${back.sets} × ${back.reps} · ${kg(back.weight)} kg.` : ''))) return;
+    log.splice(i, 1);
+    const last = log[log.length - 1];
+    Object.assign(ex, { sets: last.sets, reps: last.reps, weight: last.weight });
+    save(); exPage(plan, ex);
   });
 }
 
@@ -179,31 +249,69 @@ function stats(ex) {
   const items = log.map((e, i) => {
     const p = log[i - 1];
     const text = p ? [change(p, e, 'weight', '', ' kg'), change(p, e, 'reps', 'Wdh '), change(p, e, 'sets', 'Sätze ')].filter(Boolean).join(' · ')
-      : `Angelegt: ${e.sets} × ${e.reps} · ${kg(e.weight)} kg`;
-    return `<li><time>${day(e.t)}</time><span>${text}</span></li>`;
+      : `Start: ${e.sets} × ${e.reps} · ${kg(e.weight)} kg`;
+    const del = log.length > 1 ? `<button class="icon" data-del="${i}" aria-label="Eintrag vom ${day(e.t)} löschen">×</button>` : '';
+    return `<li><time>${day(e.t)}</time><span class="name">${text}</span>${del}</li>`;
   }).reverse().join('');
   return `<h2>Verlauf</h2>
-    ${log.length > 1 ? chart(log, 'weight', 'Gewicht (kg)') + chart(log, 'reps', 'Wiederholungen') : ''}
+    ${log.length > 1 ? chart(log, score, 'Score') : ''}
     <ul class="log">${items}</ul>`;
 }
 
-// Treppenkurve: ein Wert gilt bis zur nächsten Änderung, die Linie läuft bis heute.
-function chart(log, key, title) {
-  const W = 320, H = 130, L = 34, R = 8, T = 10, B = 22;
-  const pts = log.map(e => [e.t, e[key]]).concat([[Date.now(), log[log.length - 1][key]]]);
-  const ts = pts.map(p => p[0]), vs = pts.map(p => p[1]);
-  const t0 = Math.min(...ts), t1 = Math.max(...ts), v0 = Math.min(...vs), v1 = Math.max(...vs);
-  const x = t => L + (t1 > t0 ? (t - t0) / (t1 - t0) : 1) * (W - L - R);
-  const y = v => T + (v1 > v0 ? (v1 - v) / (v1 - v0) : 0.5) * (H - T - B);
-  let d = `M${x(pts[0][0])},${y(pts[0][1])}`;
-  for (let i = 1; i < pts.length; i++) d += ` H${x(pts[i][0])} V${y(pts[i][1])}`;
-  return `<figure><figcaption>${title}</figcaption><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${title}">
+function progressPage() {
+  const now = Date.now();
+  const row = (p, ex) => {
+    const first = ex.log[0], last = ex.log[ex.log.length - 1];
+    const dw = r1(ex.weight - first.weight), dr = ex.reps - first.reps;
+    const ds = score(first) > 0 ? Math.round((score(ex) / score(first) - 1) * 100) : 0;
+    const gain = [ds ? `<span class="${ds > 0 ? 'up' : 'down'}">Score ${signed(ds, ' %')}</span>` : '',
+      dw ? `<span class="${dw > 0 ? 'up' : 'down'}">${signed(dw, ' kg')}</span>` : '',
+      dr ? `<span class="${dr > 0 ? 'up' : 'down'}">${signed(dr, ' Wdh')}</span>` : ''].filter(Boolean).join(' · ') || 'noch keine Steigerung';
+    const days = Math.floor((now - last.t) / D);
+    const when = days >= STALL_DAYS ? `<span class="stall">seit ${Math.floor(days / 7)} Wochen gleich</span>`
+      : days < 1 ? 'heute geändert' : `vor ${days} Tag${days > 1 ? 'en' : ''}`;
+    return `<li><a href="#/ex/${p.id}/${ex.id}"><span class="name">${esc(ex.name)}<small>${gain}</small></span>
+      <span class="val">${when}</span></a></li>`;
+  };
+  app.innerHTML = `
+    <header><a class="back" href="#/" aria-label="Zurück">‹</a><h1>Fortschritt</h1></header>
+    <main>${db.plans.filter(p => p.exercises.length).map(p =>
+      `<h2>${esc(p.name)}</h2><ul class="list">${p.exercises.map(ex => row(p, ex)).join('')}</ul>`).join('')}
+      <p class="hint">Steigerung seit dem ersten Eintrag. „Gleich“ heißt: ${STALL_DAYS / 7} Wochen oder länger keine Änderung.</p>
+    </main>`;
+}
+
+// Trendlinie per kleinster Quadrate: v ≈ mv + slope · (t − mt). Liefert Funktion und Steigung pro ms.
+function trend(pts) {
+  const n = pts.length, mt = pts.reduce((s, p) => s + p[0], 0) / n, mv = pts.reduce((s, p) => s + p[1], 0) / n;
+  const sxx = pts.reduce((s, [t]) => s + (t - mt) ** 2, 0);
+  const slope = sxx ? pts.reduce((s, [t, v]) => s + (t - mt) * (v - mv), 0) / sxx : 0;
+  return { fit: t => mv + slope * (t - mt), slope };
+}
+
+// Werte direkt verbunden, darunter leicht gefüllt, gestrichelt der Trend.
+function chart(log, val, title) {
+  const W = 320, H = 140, L = 34, R = 8, T = 10, B = 22;
+  const pts = log.map(e => [e.t, val(e)]);
+  const { fit, slope } = trend(pts);
+  const t0 = pts[0][0], t1 = pts[pts.length - 1][0];
+  const vs = pts.map(p => p[1]).concat(fit(t0), fit(t1));
+  const v0 = Math.min(...vs), v1 = Math.max(...vs);
+  const x = t => (L + (t1 > t0 ? (t - t0) / (t1 - t0) : 1) * (W - L - R)).toFixed(1);
+  const y = v => (T + (v1 > v0 ? (v1 - v) / (v1 - v0) : 0.5) * (H - T - B)).toFixed(1);
+  const line = pts.map(([t, v]) => `${x(t)},${y(v)}`).join(' ');
+  const perMonth = slope * 30 * D;
+  return `<figure><figcaption><span>${title}</span>
+      <span class="${perMonth > 0 ? 'up' : perMonth < 0 ? 'down' : ''}">Trend ${signed(r1(perMonth), '')} / Monat</span></figcaption>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${title}, Trend ${signed(r1(perMonth), '')} pro Monat">
+    <defs><linearGradient id="fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4ade80" stop-opacity=".25"/><stop offset="1" stop-color="#4ade80" stop-opacity="0"/></linearGradient></defs>
     <line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" stroke="#30343c"/>
-    <path d="${d}" fill="none" stroke="#4ade80" stroke-width="2.5"/>
-    ${log.map(e => `<circle cx="${x(e.t)}" cy="${y(e[key])}" r="3.5" fill="#4ade80"/>`).join('')}
-    <text x="${L - 6}" y="${y(v1) + 4}" text-anchor="end">${kg(v1)}</text>
-    ${v1 > v0 ? `<text x="${L - 6}" y="${y(v0) + 4}" text-anchor="end">${kg(v0)}</text>` : ''}
-    <text x="${L}" y="${H - 6}">${day(t0)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">heute</text>
+    <polygon points="${x(t0)},${H - B} ${line} ${x(t1)},${H - B}" fill="url(#fill)"/>
+    <line x1="${x(t0)}" y1="${y(fit(t0))}" x2="${x(t1)}" y2="${y(fit(t1))}" stroke="#9aa0ab" stroke-width="1.5" stroke-dasharray="5 4"/>
+    <polyline points="${line}" fill="none" stroke="#4ade80" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="${L - 6}" y="${+y(v1) + 4}" text-anchor="end">${kg(r1(v1))}</text>
+    ${v1 > v0 ? `<text x="${L - 6}" y="${+y(v0) + 4}" text-anchor="end">${kg(r1(v0))}</text>` : ''}
+    <text x="${L}" y="${H - 6}">${day(t0)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${day(t1)}</text>
   </svg></figure>`;
 }
 
