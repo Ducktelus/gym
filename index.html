@@ -19,7 +19,7 @@
   header .back { margin-left:-10px; color:var(--text); }
   main { padding:12px 16px; }
   a { color:inherit; }
-  button, .btn { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 14px; cursor:pointer; transition:transform .12s var(--out), background-color .15s; }
+  button, .btn { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 14px; cursor:pointer; transition:transform .16s var(--out), background-color .2s; }
   button:active:not(:disabled), .btn:active { transform:scale(.96); }
   button:disabled { opacity:.3; }
   button.danger { color:var(--bad); }
@@ -30,7 +30,7 @@
   .icon:active { background:var(--card); }
   ul.list { list-style:none; margin:0; padding:0; }
   ul.list li { display:flex; align-items:center; gap:10px; background:var(--card); border-radius:12px; margin-bottom:8px; min-height:58px; padding:0 14px;
-    transition:transform .15s var(--out), background-color .2s; }
+    transition:transform .2s var(--out), background-color .25s; }
   ul.list li > a { flex:1; display:flex; align-items:center; gap:10px; padding:12px 0; text-decoration:none; }
   ul.list li:has(> a):active { background:var(--raise); }
   li.tap, li.ex { user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; cursor:pointer; }
@@ -79,16 +79,16 @@
   /* Menü ⋮ oben rechts */
   .menu { inset:56px 10px auto auto; margin:0; padding:6px; min-width:230px; border:1px solid var(--line); border-radius:14px; background:var(--card); color:var(--text);
     box-shadow:0 14px 36px rgba(0,0,0,.5); transform-origin:top right; }
-  .menu:popover-open { animation:menu-in .18s var(--out); }
+  .menu:popover-open { animation:menu-in .24s var(--out); }
   .menu button, .menu label { display:block; width:100%; margin:0; padding:13px 14px; text-align:left; font:inherit; font-size:16px; color:var(--text); background:none; border:0; border-radius:9px; cursor:pointer; }
   .menu button:active, .menu label:active { background:var(--raise); transform:none; }
 
   /* Menü von unten */
   dialog.sheet { inset:auto 0 0 0; margin:0; width:100%; max-width:none; padding:0; border:0; border-radius:20px 20px 0 0; background:var(--card); color:var(--text);
-    padding-bottom:env(safe-area-inset-bottom); animation:sheet-in .34s var(--out); }
-  dialog.sheet::backdrop { background:rgba(0,0,0,.55); animation:fade-in .25s ease-out; }
-  dialog.sheet.out { animation:sheet-out .2s var(--in) forwards; }
-  dialog.sheet.out::backdrop { animation:fade-out .2s forwards; }
+    padding-bottom:env(safe-area-inset-bottom); animation:sheet-in .42s var(--out); }
+  dialog.sheet::backdrop { background:rgba(0,0,0,.55); animation:fade-in .32s ease-out; }
+  dialog.sheet.out { animation:sheet-out .26s var(--in) forwards; }
+  dialog.sheet.out::backdrop { animation:fade-out .26s forwards; }
   .sheet .in { padding:6px 20px 20px; }
   .sheet .handle { width:36px; height:4px; border-radius:2px; background:var(--line); margin:4px auto 14px; }
   .sheet h3 { margin:0 0 4px; font-size:19px; outline:none; }
@@ -112,21 +112,21 @@
   @keyframes in-left { from { transform:translateX(-12%); opacity:0; } }
   @keyframes out-right { to { transform:translateX(28%); opacity:0; } }
 
-  .bar.rise { animation:rise .28s var(--out); }
-  .check.pop { animation:pop .26s var(--out); }
-  .n.bump-up { animation:roll-up .38s var(--out); }
-  .n.bump-down { animation:roll-down .38s var(--out); }
-  li.flash-up { animation:flash-up 1.2s ease-out; }
-  li.flash-down { animation:flash-down 1s ease-out; }
-  .draw { stroke-dasharray:1; animation:draw .75s var(--out) .12s backwards; }
-  .fade { animation:fade-in .5s ease-out .3s backwards; }
-  .fade.late { animation-delay:.6s; }
+  .bar.rise { animation:rise .36s var(--out); }
+  .check.pop { animation:pop .34s var(--out); }
+  .n.bump-up { animation:roll-up .5s var(--out); }
+  .n.bump-down { animation:roll-down .5s var(--out); }
+  li.flash-up { animation:flash-up 1.5s ease-out; }
+  li.flash-down { animation:flash-down 1.3s ease-out; }
+  .draw { stroke-dasharray:1; animation:draw .95s var(--out) .15s backwards; }
+  .fade { animation:fade-in .6s ease-out .4s backwards; }
+  .fade.late { animation-delay:.8s; }
 
-  ::view-transition-old(root) { animation:.18s var(--in) both out-left; }
-  ::view-transition-new(root) { animation:.3s var(--out) both in-right; }
+  ::view-transition-old(root) { animation:.22s var(--in) both out-left; }
+  ::view-transition-new(root) { animation:.4s var(--out) both in-right; }
   html[data-dir=back]::view-transition-old(root) { animation-name:out-right; }
   html[data-dir=back]::view-transition-new(root) { animation-name:in-left; }
-  ::view-transition-group(header), ::view-transition-group(bar) { animation-duration:.25s; }
+  ::view-transition-group(header), ::view-transition-group(bar) { animation-duration:.32s; }
 
   @media (prefers-reduced-motion: reduce) {
     li.pressing { transform:none; }

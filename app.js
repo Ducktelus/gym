@@ -98,7 +98,7 @@ function sheet(html, setup) {
     if (d.classList.contains('out')) return;
     d.classList.add('out');
     d.addEventListener('animationend', () => d.close(), { once: true });
-    setTimeout(() => d.close(), 260); // falls keine Animation läuft (gedrosselt, Energiesparen)
+    setTimeout(() => d.close(), 340); // falls keine Animation läuft (gedrosselt, Energiesparen)
   };
   d.addEventListener('cancel', e => { e.preventDefault(); close(); });
   d.onclick = e => e.target === d && close();
@@ -348,12 +348,34 @@ function progressPage() {
     return `<li><a href="#/ex/${p.id}/${ex.id}"><span class="name">${esc(ex.name)}<small>${gain}</small></span>
       <span class="val">${when}</span></a></li>`;
   };
+  const total = overall();
   app.innerHTML = `
     <header>${back('#/')}<h1>Fortschritt</h1></header>
-    <main>${db.plans.filter(p => p.exercises.length).map(p =>
+    <main>
+      ${total.length > 1 ? chart(total, p => p.v - 100, 'Gesamt seit Start', ' %') +
+        '<p class="hint">Durchschnitt aller Übungen, jede zählt gleich viel, egal wie schwer.</p>' : ''}
+      ${db.plans.filter(p => p.exercises.length).map(p =>
       `<h2>${esc(p.name)}</h2><ul class="list">${p.exercises.map(ex => row(p, ex)).join('')}</ul>`).join('')}
       <p class="hint">Steigerung seit dem ersten Eintrag. „Gleich“ heißt: ${STALL_DAYS / 7} Wochen oder länger keine Änderung.</p>
     </main>`;
+}
+
+// Gesamt-Fortschritt als verketteter Index (Start = 100): bei jeder Änderung wächst er um die
+// durchschnittliche Score-Veränderung aller Übungen, die es davor schon gab. So zählt jede Übung
+// gleich viel, und eine neu angelegte Übung drückt die Kurve nicht nach unten.
+function overall() {
+  const exs = db.plans.flatMap(p => p.exercises).filter(e => e.log.length);
+  const times = [...new Set(exs.flatMap(e => e.log.map(l => l.t)))].sort((a, b) => a - b);
+  const at = (e, t) => { let s = 0; for (const l of e.log) if (l.t <= t) s = score(l); return s; };
+  let v = 100, prev = null;
+  return times.map(t => {
+    if (prev !== null) {
+      const rs = exs.map(e => [at(e, prev), at(e, t)]).filter(([a, b]) => a > 0 && b > 0).map(([a, b]) => b / a);
+      if (rs.length) v *= rs.reduce((s, r) => s + r, 0) / rs.length;
+    }
+    prev = t;
+    return { t, v };
+  });
 }
 
 // Trendlinie per kleinster Quadrate: v ≈ mv + slope · (t − mt). Liefert Funktion und Steigung pro ms.
@@ -365,27 +387,29 @@ function trend(pts) {
 }
 
 // Werte direkt verbunden, darunter leicht gefüllt, gestrichelt der Trend. Die Linie zeichnet sich beim Öffnen.
-function chart(log, val, title) {
-  const W = 320, H = 140, L = 34, R = 8, T = 10, B = 22;
+function chart(log, val, title, unit = '') {
+  const W = 320, H = 140, L = unit ? 42 : 34, R = 8, T = 10, B = 22;
+  const fmt = v => unit ? signed(Math.round(v), unit) : kg(r1(v));
   const pts = log.map(e => [e.t, val(e)]);
   const { fit, slope } = trend(pts);
   const t0 = pts[0][0], t1 = pts[pts.length - 1][0];
   const vs = pts.map(p => p[1]).concat(fit(t0), fit(t1));
-  const v0 = Math.min(...vs), v1 = Math.max(...vs);
+  const v0 = Math.min(...vs), v1 = Math.max(...vs); // Skala inkl. Trendlinie
+  const d0 = Math.min(...pts.map(p => p[1])), d1 = Math.max(...pts.map(p => p[1])); // Beschriftung nur echte Werte
   const x = t => (L + (t1 > t0 ? (t - t0) / (t1 - t0) : 1) * (W - L - R)).toFixed(1);
   const y = v => (T + (v1 > v0 ? (v1 - v) / (v1 - v0) : 0.5) * (H - T - B)).toFixed(1);
   const line = pts.map(([t, v]) => `${x(t)},${y(v)}`).join(' ');
   const perMonth = slope * 30 * D;
   return `<figure><figcaption><span>${title}</span>
-      <span class="${perMonth > 0 ? 'up' : perMonth < 0 ? 'down' : ''}">Trend ${signed(r1(perMonth), '')} / Monat</span></figcaption>
-    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${title}, Trend ${signed(r1(perMonth), '')} pro Monat">
+      <span class="${perMonth > 0 ? 'up' : perMonth < 0 ? 'down' : ''}">Trend ${signed(r1(perMonth), unit)} / Monat</span></figcaption>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${title}, Trend ${signed(r1(perMonth), unit)} pro Monat">
     <defs><linearGradient id="fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4ade80" stop-opacity=".25"/><stop offset="1" stop-color="#4ade80" stop-opacity="0"/></linearGradient></defs>
     <line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" stroke="#30343c"/>
     <polygon class="fade" points="${x(t0)},${H - B} ${line} ${x(t1)},${H - B}" fill="url(#fill)"/>
     <line class="fade late" x1="${x(t0)}" y1="${y(fit(t0))}" x2="${x(t1)}" y2="${y(fit(t1))}" stroke="#9aa0ab" stroke-width="1.5" stroke-dasharray="5 4"/>
     <polyline class="draw" pathLength="1" points="${line}" fill="none" stroke="#4ade80" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
-    <text x="${L - 6}" y="${+y(v1) + 4}" text-anchor="end">${kg(r1(v1))}</text>
-    ${v1 > v0 ? `<text x="${L - 6}" y="${+y(v0) + 4}" text-anchor="end">${kg(r1(v0))}</text>` : ''}
+    <text x="${L - 6}" y="${+y(d1) + 4}" text-anchor="end">${fmt(d1)}</text>
+    ${d1 > d0 ? `<text x="${L - 6}" y="${+y(d0) + 4}" text-anchor="end">${fmt(d0)}</text>` : ''}
     <text x="${L}" y="${H - 6}">${day(t0)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${day(t1)}</text>
   </svg></figure>`;
 }
