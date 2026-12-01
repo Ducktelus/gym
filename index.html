@@ -76,6 +76,29 @@
   .log time { color:var(--dim); width:72px; flex:none; font-variant-numeric:tabular-nums; }
   .up { color:var(--acc); } .down { color:var(--bad); }
 
+  figcaption .note { font-variant-numeric:tabular-nums; }
+  figcaption b { color:var(--text); font-weight:600; }
+  svg.chart { touch-action:pan-y; cursor:crosshair; }
+  .cursor { opacity:0; transition:opacity .15s; pointer-events:none; }
+  svg.chart.scrub .cursor { opacity:1; }
+
+  /* Fortschritt: Zeitraum-Umschalter und Rangliste */
+  .seg { display:flex; gap:4px; padding:4px; margin-bottom:12px; background:var(--card); border-radius:12px; }
+  .seg button { flex:1; padding:9px 0; border:0; border-radius:9px; background:none; color:var(--dim); font-weight:600; transition:background-color .25s, color .25s; }
+  .seg button[aria-selected=true] { background:var(--raise); color:var(--text); }
+  .rank { list-style:none; margin:0; padding:2px 14px; background:var(--card); border-radius:12px; }
+  .rank li + li { border-top:1px solid var(--line); }
+  .rrow { display:grid; grid-template-columns:minmax(0, 1.15fr) minmax(0, 1fr) 54px; align-items:center; gap:12px; min-height:50px; padding:6px 0; text-decoration:none; }
+  a.rrow:active { opacity:.7; }
+  .rname { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .rname small { display:block; font-size:13px; }
+  .track { position:relative; height:8px; }
+  .fill { position:absolute; top:0; height:8px; border-radius:0 4px 4px 0; background:#26a660; transform-origin:left; animation:grow .7s var(--out) backwards; animation-delay:calc(var(--i) * 45ms); }
+  .fill.neg { background:#6b717c; border-radius:4px 0 0 4px; transform-origin:right; }
+  .zero { position:absolute; top:-4px; bottom:-4px; width:1px; background:var(--dim); }
+  .rval { text-align:right; font-variant-numeric:tabular-nums; font-weight:600; }
+  @keyframes grow { from { transform:scaleX(0); } }
+
   /* Menü ⋮ oben rechts */
   .menu { inset:56px 10px auto auto; margin:0; padding:6px; min-width:230px; border:1px solid var(--line); border-radius:14px; background:var(--card); color:var(--text);
     box-shadow:0 14px 36px rgba(0,0,0,.5); transform-origin:top right; }
@@ -133,7 +156,7 @@
     button:active:not(:disabled), .btn:active { transform:none; }
     dialog.sheet, .bar.rise, .check.pop, .n.bump-up, .n.bump-down, .menu:popover-open { animation:fade-in .2s ease-out; }
     dialog.sheet.out { animation:fade-out .15s forwards; }
-    .draw, .fade { animation:none; }
+    .draw, .fade, .fill { animation:none; }
   }
 </style>
 </head>

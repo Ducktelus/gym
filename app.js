@@ -27,7 +27,7 @@ const save = () => localStorage.setItem(KEY, JSON.stringify(db));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const r1 = n => Math.round(n * 10) / 10;
 const kg = n => n.toLocaleString('de-DE', { maximumFractionDigits: 1, useGrouping: false });
-const signed = (n, unit) => `${n > 0 ? '+' : ''}${kg(n)}${unit}`;
+const signed = (n, unit) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${kg(Math.abs(n))}${unit}`;
 const num = s => Number(String(s).trim().replace(',', '.'));
 const day = t => new Date(t).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' });
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -317,6 +317,11 @@ function exPage(plan, ex) {
   });
 }
 
+const pct = g => signed(Math.abs(g) < 10 ? r1(g) : Math.round(g), ' %');
+// Score einer Übung zum Zeitpunkt t (vor dem ersten Eintrag gilt der Startwert).
+const scoreAt = (e, t) => { let s = score(e.log[0]); for (const l of e.log) { if (l.t > t) break; s = score(l); } return s; };
+const gainSince = (e, t) => scoreAt(e, t) > 0 ? (score(e) / scoreAt(e, t) - 1) * 100 : null;
+
 function stats(ex) {
   const log = ex.log;
   const change = (a, b, key, label, unit = '') => a[key] === b[key] ? '' :
@@ -328,43 +333,73 @@ function stats(ex) {
     const del = log.length > 1 ? `<button class="icon" data-del="${i}" aria-label="Eintrag vom ${day(e.t)} löschen">${I.x}</button>` : '';
     return `<li><time>${day(e.t)}</time><span class="name">${text}</span>${del}</li>`;
   }).reverse().join('');
+  const g = gainSince(ex, Date.now() - 30 * D);
   return `<h2>Verlauf</h2>
-    ${log.length > 1 ? chart(log, score, 'Score') : ''}
+    ${log.length > 1 ? chart(log.map(e => [e.t, score(e)]), 'Score', g === null ? '' : `Letzte 30 Tage <b>${pct(g)}</b>`) : ''}
     <ul class="log">${items}</ul>`;
 }
 
+// Zeiträume gleitend. Jahr erst, wenn Daten älter als 30 Tage sind, Gesamt erst ab einem Jahr.
+const SPANS = { m: ['Monat', 30, 'in 30 Tagen'], y: ['Jahr', 365, 'in 12 Monaten'], all: ['Gesamt', Infinity, 'seit Start'] };
+let period = 'm';
+
 function progressPage() {
   const now = Date.now();
-  const row = (p, ex) => {
-    const first = ex.log[0], last = ex.log[ex.log.length - 1];
-    const dw = r1(ex.weight - first.weight), dr = ex.reps - first.reps;
-    const ds = score(first) > 0 ? Math.round((score(ex) / score(first) - 1) * 100) : 0;
-    const gain = [ds ? `<span class="${ds > 0 ? 'up' : 'down'}">Score ${signed(ds, ' %')}</span>` : '',
-      dw ? `<span class="${dw > 0 ? 'up' : 'down'}">${signed(dw, ' kg')}</span>` : '',
-      dr ? `<span class="${dr > 0 ? 'up' : 'down'}">${signed(dr, ' Wdh')}</span>` : ''].filter(Boolean).join(' · ') || 'noch keine Steigerung';
-    const days = Math.floor((now - last.t) / D);
-    const when = days >= STALL_DAYS ? `<span class="stall">seit ${Math.floor(days / 7)} Wochen gleich</span>`
-      : days < 1 ? 'heute geändert' : `vor ${days} Tag${days > 1 ? 'en' : ''}`;
-    return `<li><a href="#/ex/${p.id}/${ex.id}"><span class="name">${esc(ex.name)}<small>${gain}</small></span>
-      <span class="val">${when}</span></a></li>`;
+  const exs = db.plans.flatMap(p => p.exercises.map(ex => ({ p, ex }))).filter(({ ex }) => ex.log.length && score(ex.log[0]) > 0);
+  const head = `<header>${back('#/')}<h1>Fortschritt</h1></header>`;
+  if (!exs.length) { app.innerHTML = `${head}<main><p class="empty">Noch keine Übungen mit Gewicht.</p></main>`; return; }
+  const oldest = Math.min(...exs.map(({ ex }) => ex.log[0].t));
+  const avail = ['m', ...(now - oldest > 30 * D ? ['y'] : []), ...(now - oldest > 365 * D ? ['all'] : [])];
+  if (!avail.includes(period)) period = 'm';
+  const [, days, text] = SPANS[period];
+  const start = period === 'all' ? oldest : now - days * D;
+
+  // Gesamtkurve im Zeitraum, gemessen am Stand zu Beginn des Zeitraums (= 0 %).
+  const series = list => {
+    const pts = overall(list);
+    let v0 = pts[0].v;
+    for (const p of pts) { if (p.t > start) break; v0 = p.v; }
+    const rel = v => (v / v0 - 1) * 100, vNow = rel(pts[pts.length - 1].v);
+    return { gain: vNow, pts: [[start, 0], ...pts.filter(p => p.t > start).map(p => [p.t, rel(p.v)]), [now, vNow]] };
   };
-  const total = overall();
-  app.innerHTML = `
-    <header>${back('#/')}<h1>Fortschritt</h1></header>
+  const total = series(exs.map(x => x.ex));
+  const plans = db.plans.map(p => ({ name: p.name, list: p.exercises.filter(e => exs.some(x => x.ex === e)) }))
+    .filter(x => x.list.length).map(x => ({ name: x.name, gain: series(x.list).gain })).sort((a, b) => b.gain - a.gain);
+  const rows = exs.map(({ p, ex }) => {
+    const idle = Math.floor((now - ex.log[ex.log.length - 1].t) / D);
+    return { name: ex.name, gain: gainSince(ex, start), href: `#/ex/${p.id}/${ex.id}`,
+      note: idle >= STALL_DAYS ? `seit ${Math.floor(idle / 7)} Wochen gleich` : '' };
+  }).sort((a, b) => b.gain - a.gain);
+
+  app.innerHTML = `${head}
     <main>
-      ${total.length > 1 ? chart(total, p => p.v - 100, 'Gesamt seit Start', ' %') +
-        '<p class="hint">Durchschnitt aller Übungen, jede zählt gleich viel, egal wie schwer.</p>' : ''}
-      ${db.plans.filter(p => p.exercises.length).map(p =>
-      `<h2>${esc(p.name)}</h2><ul class="list">${p.exercises.map(ex => row(p, ex)).join('')}</ul>`).join('')}
-      <p class="hint">Steigerung seit dem ersten Eintrag. „Gleich“ heißt: ${STALL_DAYS / 7} Wochen oder länger keine Änderung.</p>
+      ${avail.length > 1 ? `<div class="seg" role="tablist" aria-label="Zeitraum">${avail.map(k =>
+        `<button role="tab" aria-selected="${k === period}" data-p="${k}">${SPANS[k][0]}</button>`).join('')}</div>` : ''}
+      ${chart(total.pts, 'Alle Übungen', `<b>${pct(total.gain)}</b> ${text}`, ' %')}
+      ${plans.length > 1 ? `<h2>Pläne</h2>${ranking(plans)}` : ''}
+      <h2>Übungen</h2>${ranking(rows)}
+      <p class="hint">Jede Übung zählt gleich viel, egal wie schwer. Grundlage ist der Score aus Gewicht und Wiederholungen.</p>
     </main>`;
+  app.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { period = b.dataset.p; progressPage(); });
+}
+
+// Rangliste mit Balken ab einer gemeinsamen Nulllinie: Zuwachs grün nach rechts, Rückschritt grau nach links.
+function ranking(items) {
+  const max = Math.max(0, ...items.map(i => i.gain)), min = Math.min(0, ...items.map(i => i.gain));
+  const span = max - min || 1, z = -min / span * 100;
+  return `<ul class="rank">${items.map((it, i) => {
+    const w = Math.abs(it.gain) / span * 100, left = it.gain >= 0 ? z : z - w;
+    const body = `<span class="rname">${esc(it.name)}${it.note ? `<small class="stall">${it.note}</small>` : ''}</span>
+      <span class="track">${min < 0 ? `<i class="zero" style="left:${z}%"></i>` : ''}<span class="fill${it.gain < 0 ? ' neg' : ''}" style="left:${left}%;width:${w}%;--i:${Math.min(i, 8)}"></span></span>
+      <span class="rval">${pct(it.gain)}</span>`;
+    return `<li>${it.href ? `<a class="rrow" href="${it.href}">${body}</a>` : `<div class="rrow">${body}</div>`}</li>`;
+  }).join('')}</ul>`;
 }
 
 // Gesamt-Fortschritt als verketteter Index (Start = 100): bei jeder Änderung wächst er um die
-// durchschnittliche Score-Veränderung aller Übungen, die es davor schon gab. So zählt jede Übung
+// durchschnittliche Score-Veränderung der Übungen, die es davor schon gab. So zählt jede Übung
 // gleich viel, und eine neu angelegte Übung drückt die Kurve nicht nach unten.
-function overall() {
-  const exs = db.plans.flatMap(p => p.exercises).filter(e => e.log.length);
+function overall(exs) {
   const times = [...new Set(exs.flatMap(e => e.log.map(l => l.t)))].sort((a, b) => a - b);
   const at = (e, t) => { let s = 0; for (const l of e.log) if (l.t <= t) s = score(l); return s; };
   let v = 100, prev = null;
@@ -378,41 +413,72 @@ function overall() {
   });
 }
 
-// Trendlinie per kleinster Quadrate: v ≈ mv + slope · (t − mt). Liefert Funktion und Steigung pro ms.
+// Trendlinie per kleinster Quadrate: v ≈ mv + slope · (t − mt).
 function trend(pts) {
   const n = pts.length, mt = pts.reduce((s, p) => s + p[0], 0) / n, mv = pts.reduce((s, p) => s + p[1], 0) / n;
   const sxx = pts.reduce((s, [t]) => s + (t - mt) ** 2, 0);
   const slope = sxx ? pts.reduce((s, [t, v]) => s + (t - mt) * (v - mv), 0) / sxx : 0;
-  return { fit: t => mv + slope * (t - mt), slope };
+  return t => mv + slope * (t - mt);
 }
 
-// Werte direkt verbunden, darunter leicht gefüllt, gestrichelt der Trend. Die Linie zeichnet sich beim Öffnen.
-function chart(log, val, title, unit = '') {
+// Linie aus [Zeit, Wert]-Paaren, darunter ein Hauch Fläche, gestrichelt der Trend. Zeichnet sich beim Öffnen,
+// Antippen oder Wischen zeigt Datum und Wert oben rechts.
+function chart(pts, title, note, unit = '') {
   const W = 320, H = 140, L = unit ? 42 : 34, R = 8, T = 10, B = 22;
-  const fmt = v => unit ? signed(Math.round(v), unit) : kg(r1(v));
-  const pts = log.map(e => [e.t, val(e)]);
-  const { fit, slope } = trend(pts);
+  const fmt = v => unit ? pct(v) : kg(r1(v));
+  const fit = trend(pts);
   const t0 = pts[0][0], t1 = pts[pts.length - 1][0];
   const vs = pts.map(p => p[1]).concat(fit(t0), fit(t1));
   const v0 = Math.min(...vs), v1 = Math.max(...vs); // Skala inkl. Trendlinie
   const d0 = Math.min(...pts.map(p => p[1])), d1 = Math.max(...pts.map(p => p[1])); // Beschriftung nur echte Werte
-  const x = t => (L + (t1 > t0 ? (t - t0) / (t1 - t0) : 1) * (W - L - R)).toFixed(1);
-  const y = v => (T + (v1 > v0 ? (v1 - v) / (v1 - v0) : 0.5) * (H - T - B)).toFixed(1);
+  const x = t => +(L + (t1 > t0 ? (t - t0) / (t1 - t0) : 1) * (W - L - R)).toFixed(1);
+  const y = v => +(T + (v1 > v0 ? (v1 - v) / (v1 - v0) : 0.5) * (H - T - B)).toFixed(1);
   const line = pts.map(([t, v]) => `${x(t)},${y(v)}`).join(' ');
-  const perMonth = slope * 30 * D;
-  return `<figure><figcaption><span>${title}</span>
-      <span class="${perMonth > 0 ? 'up' : perMonth < 0 ? 'down' : ''}">Trend ${signed(r1(perMonth), unit)} / Monat</span></figcaption>
-    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${title}, Trend ${signed(r1(perMonth), unit)} pro Monat">
-    <defs><linearGradient id="fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4ade80" stop-opacity=".25"/><stop offset="1" stop-color="#4ade80" stop-opacity="0"/></linearGradient></defs>
+  const data = pts.map(([t, v]) => [x(t), y(v), `${day(t)} · ${fmt(v)}`]);
+  return `<figure><figcaption><span>${title}</span><span class="note">${note}</span></figcaption>
+    <svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}" data-pts="${esc(JSON.stringify(data))}">
+    <defs><linearGradient id="fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4ade80" stop-opacity=".16"/><stop offset="1" stop-color="#4ade80" stop-opacity="0"/></linearGradient></defs>
     <line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" stroke="#30343c"/>
     <polygon class="fade" points="${x(t0)},${H - B} ${line} ${x(t1)},${H - B}" fill="url(#fill)"/>
     <line class="fade late" x1="${x(t0)}" y1="${y(fit(t0))}" x2="${x(t1)}" y2="${y(fit(t1))}" stroke="#9aa0ab" stroke-width="1.5" stroke-dasharray="5 4"/>
-    <polyline class="draw" pathLength="1" points="${line}" fill="none" stroke="#4ade80" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
-    <text x="${L - 6}" y="${+y(d1) + 4}" text-anchor="end">${fmt(d1)}</text>
-    ${d1 > d0 ? `<text x="${L - 6}" y="${+y(d0) + 4}" text-anchor="end">${fmt(d0)}</text>` : ''}
+    <polyline class="draw" pathLength="1" points="${line}" fill="none" stroke="#4ade80" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="${L - 6}" y="${y(d1) + 4}" text-anchor="end">${fmt(d1)}</text>
+    ${d1 > d0 ? `<text x="${L - 6}" y="${y(d0) + 4}" text-anchor="end">${fmt(d0)}</text>` : ''}
     <text x="${L}" y="${H - 6}">${day(t0)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${day(t1)}</text>
+    <g class="cursor"><line class="cl" y1="${T}" y2="${H - B}" stroke="#9aa0ab"/><circle class="cd" r="4.5" fill="#4ade80" stroke="#22252c" stroke-width="2"/></g>
   </svg></figure>`;
 }
+
+// Diagramm abtasten: nächster Punkt zur Fingerposition, Wert ersetzt kurz die Beschriftung oben rechts.
+function scrub(svg, e) {
+  const data = JSON.parse(svg.dataset.pts), r = svg.getBoundingClientRect();
+  const px = (e.clientX - r.left) / r.width * svg.viewBox.baseVal.width;
+  const [cx, cy, label] = data.reduce((a, b) => Math.abs(b[0] - px) < Math.abs(a[0] - px) ? b : a);
+  svg.classList.add('scrub');
+  svg.querySelector('.cl').setAttribute('x1', cx); svg.querySelector('.cl').setAttribute('x2', cx);
+  svg.querySelector('.cd').setAttribute('cx', cx); svg.querySelector('.cd').setAttribute('cy', cy);
+  const n = svg.closest('figure').querySelector('.note');
+  n.dataset.orig ??= n.innerHTML;
+  n.textContent = label;
+}
+function unscrub(svg) {
+  svg.classList.remove('scrub');
+  const n = svg.closest('figure').querySelector('.note');
+  if (n.dataset.orig != null) { n.innerHTML = n.dataset.orig; delete n.dataset.orig; }
+}
+app.addEventListener('pointerdown', e => {
+  const svg = e.target.closest('svg.chart');
+  app.querySelectorAll('svg.chart.scrub').forEach(s => s !== svg && unscrub(s));
+  if (svg) scrub(svg, e);
+});
+app.addEventListener('pointermove', e => {
+  const svg = e.target.closest('svg.chart');
+  if (svg && (e.pointerType === 'mouse' || e.buttons)) scrub(svg, e);
+});
+app.addEventListener('pointerout', e => {
+  const svg = e.target.closest('svg.chart');
+  if (svg && e.pointerType === 'mouse' && !svg.contains(e.relatedTarget)) unscrub(svg);
+});
 
 route();
 navigator.storage?.persist?.();
