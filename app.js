@@ -19,8 +19,31 @@ const I = {
   grip: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>',
 };
 
+// Daten prüfen und reparieren, damit eine kaputte Datei die App nie lahmlegt:
+// Unbrauchbares fällt raus, fehlende Werte bekommen Standardwerte. null = gar nicht lesbar.
+function clean(d) {
+  if (!d || !Array.isArray(d.plans)) return null;
+  const obj = v => v && typeof v === 'object';
+  const str = (v, def) => typeof v === 'string' && v.trim() ? v : def;
+  const int = (v, def) => Number.isFinite(+v) && +v >= 1 ? Math.round(+v) : def;
+  const wt = (v, def) => Number.isFinite(+v) && +v >= 0 ? Math.round(+v * 10) / 10 : def;
+  const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  return { ...d, plans: d.plans.filter(obj).map(p => ({
+    ...p, id: str(p.id, id()), name: str(p.name, 'Plan'), seen: Number.isFinite(p.seen) ? p.seen : undefined,
+    exercises: (Array.isArray(p.exercises) ? p.exercises : []).filter(obj).map(e => {
+      const x = { ...e, id: str(e.id, id()), name: str(e.name, 'Übung'), note: typeof e.note === 'string' ? e.note : '',
+        sets: int(e.sets, 3), reps: int(e.reps, 10), weight: wt(e.weight, 0) };
+      x.log = (Array.isArray(e.log) ? e.log : []).filter(l => obj(l) && Number.isFinite(l.t))
+        .map(l => ({ t: l.t, sets: int(l.sets, x.sets), reps: int(l.reps, x.reps), weight: wt(l.weight, x.weight) }))
+        .sort((a, b) => a.t - b.t);
+      if (!x.log.length) x.log.push({ t: Date.now(), sets: x.sets, reps: x.reps, weight: x.weight });
+      return x;
+    }) })) };
+}
 function load() {
-  try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && Array.isArray(d.plans)) return d; } catch {}
+  const raw = localStorage.getItem(KEY);
+  try { const d = clean(JSON.parse(raw)); if (d) return d; } catch {}
+  if (raw) localStorage.setItem(KEY + '-defekt', raw); // nichts überschreiben, was sich vielleicht noch retten lässt
   return { plans: [] };
 }
 const save = () => localStorage.setItem(KEY, JSON.stringify(db));
@@ -33,8 +56,10 @@ const day = t => new Date(t).toLocaleDateString('de-DE', { day: '2-digit', month
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 // Score = geschätztes Maximalgewicht für 1 Wiederholung (Epley). Steigt mit Gewicht und Wdh,
 // und „Wdh hoch, dann Gewicht hoch und Wdh zurück“ zählt trotzdem als Fortschritt.
-// ponytail: bei 0 kg (Körpergewicht) ist der Score 0; eigene Formel, falls solche Übungen dazukommen.
-const score = e => e.weight * (1 + e.reps / 30);
+// Bei 0 kg (Körpergewicht, z. B. Klimmzüge) zählen die Wiederholungen.
+// ponytail: wechselt eine Übung von 0 kg auf Zusatzgewicht, springt der Score; Körpergewicht als Einstellung, falls das vorkommt.
+const score = e => e.weight > 0 ? e.weight * (1 + e.reps / 30) : e.reps;
+const wt = n => n ? `${kg(n)} kg` : 'KG';
 const same = (a, b) => a.sets === b.sets && a.reps === b.reps && a.weight === b.weight;
 const back = href => `<a class="back icon" href="${href}" aria-label="Zurück">${I.back}</a>`;
 
@@ -52,7 +77,7 @@ function setVals(ex, sets, reps, weight, now = Date.now()) {
 function route() {
   const [, page, a, b] = location.hash.split('/');
   const plan = db.plans.find(p => p.id === a);
-  if (page === 'plan' && plan) return planPage(plan);
+  if (page === 'plan' && plan) { plan.seen = Date.now(); save(); return planPage(plan); }
   if (page === 'ex' && plan) return exPage(plan, plan.exercises.find(e => e.id === b));
   if (page === 'fortschritt') return progressPage();
   homePage();
@@ -101,15 +126,29 @@ function sheet(html, setup) {
     setTimeout(() => d.close(), 340); // falls keine Animation läuft (gedrosselt, Energiesparen)
   };
   d.addEventListener('cancel', e => { e.preventDefault(); close(); });
-  d.onclick = e => e.target === d && close();
+  d.onclick = e => { if (e.target === d) close(); }; // kein „return false“, sonst wird jeder Klick im Menü blockiert
   d.onclose = () => d.remove();
   document.body.append(d);
   d.showModal();
   setup?.(d, close);
 }
 
+// „vor 3 Tagen“ nach Kalendertagen, ab zwei Wochen in Wochen.
+const ago = t => {
+  const d = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / D);
+  return d < 1 ? 'heute' : d < 2 ? 'gestern' : d < 14 ? `vor ${d} Tagen` : `vor ${Math.floor(d / 7)} Wochen`;
+};
+
 function homePage() {
   const any = db.plans.some(p => p.exercises.length);
+  // Ein Plan wird im Gym geöffnet, um die Ziele abzulesen: „zuletzt geöffnet“ = zuletzt trainiert.
+  // Als Nächstes ist der Plan dran, der am längsten nicht offen war (erst ab zwei Plänen mit Übungen).
+  const used = db.plans.filter(p => p.exercises.length);
+  const next = used.length > 1 && used.some(p => p.seen) ? used.reduce((a, b) => (b.seen || 0) < (a.seen || 0) ? b : a) : null;
+  const sub = p => {
+    const n = p.exercises.length;
+    return [n === 1 ? '1 Übung' : `${n} Übungen`, p.seen && ago(p.seen), p === next && '<b>als Nächstes</b>'].filter(Boolean).join(' · ');
+  };
   app.innerHTML = `
     <header><h1>Trainingspläne</h1>
       ${any ? `<a class="icon" href="#/fortschritt" aria-label="Fortschritt">${I.chart}</a>` : ''}
@@ -121,24 +160,26 @@ function homePage() {
     </header>
     <main>
       <ul class="list" id="plans">${db.plans.map(p => `
-        <li class="tap" data-id="${p.id}"><span class="name">${esc(p.name)}</span>
-          <span class="val">${p.exercises.length} Übungen</span><span class="chev">${I.next}</span></li>`).join('')}
+        <li class="tap plan${p === next ? ' next' : ''}" data-id="${p.id}"><span class="name">${esc(p.name)}<small>${sub(p)}</small></span>
+          <span class="chev">${I.next}</span></li>`).join('')}
       </ul>
       ${db.plans.length ? '<p class="hint">Lange drücken zum Umbenennen oder Löschen</p>' : '<p class="empty">Noch kein Plan. Leg unten einen an.</p>'}
-      <form class="add" id="add"><input name="n" placeholder="Neuer Plan, z. B. Beine" required enterkeyhint="done"><button class="primary" aria-label="Plan anlegen">+</button></form>
-    </main>`;
+    </main>
+    <div class="bar"><button id="add">+ Plan</button></div>`;
   app.querySelectorAll('#plans li').forEach(li => {
     const plan = db.plans.find(p => p.id === li.dataset.id);
     longPress(li, () => planSheet(plan));
     li.onclick = () => tapped() && (location.hash = `#/plan/${plan.id}`);
   });
-  app.querySelector('#add').onsubmit = e => {
-    e.preventDefault();
-    const n = e.target.n.value.trim();
-    if (!n) return;
-    db.plans.push({ id: uid(), name: n, exercises: [] });
-    save(); homePage();
-  };
+  app.querySelector('#add').onclick = () => sheet(`<h3>Neuer Plan</h3>
+    <form class="add" id="np"><input name="n" placeholder="z. B. Beine" required autofocus aria-label="Name des Plans" enterkeyhint="done"><button class="primary">Anlegen</button></form>`,
+    (d, close) => d.querySelector('#np').onsubmit = e => {
+      e.preventDefault();
+      const n = e.target.n.value.trim();
+      if (!n) return;
+      db.plans.push({ id: uid(), name: n, exercises: [] });
+      save(); close(); homePage();
+    });
   const menu = app.querySelector('#menu');
   app.querySelector('#exp').onclick = () => {
     const a = document.createElement('a');
@@ -152,8 +193,8 @@ function homePage() {
     menu.hidePopover();
     if (!f) return;
     try {
-      const d = JSON.parse(await f.text());
-      if (!Array.isArray(d.plans)) throw 0;
+      const d = clean(JSON.parse(await f.text()));
+      if (!d) throw 0;
       if (!confirm(`${d.plans.length} Pläne importieren? Die aktuellen Daten werden ersetzt.`)) return;
       db = d; save(); homePage();
     } catch { alert('Das ist keine gültige Sicherungsdatei.'); }
@@ -194,10 +235,10 @@ function planPage(plan) {
           ${sel ? `<span class="check${popId === ex.id ? ' pop' : ''}">${I.check}</span>` : `<span class="grip" aria-label="Verschieben">${I.grip}</span>`}
           <span class="name">${esc(ex.name)}</span>
           ${ex.note ? `<button class="icon note" aria-label="Notiz anzeigen">${I.note}</button>` : ''}
-          <span class="val"><b>${ex.sets} × ${cell(ex, 'r', ex.reps)}</b> · <b>${cell(ex, 'w', kg(ex.weight))}</b> kg</span>
+          <span class="val"><span><b>${ex.sets} × ${cell(ex, 'r', ex.reps)}</b> · <b>${cell(ex, 'w', ex.weight ? kg(ex.weight) : 'KG')}</b>${ex.weight ? ' kg' : ''}</span></span>
         </li>`).join('')}
       </ul>
-      ${!exs.length ? '<p class="empty">Noch keine Übungen.</p>' : sel ? '' : '<p class="hint">Lange drücken zum Auswählen · am Griff ziehen zum Verschieben</p>'}
+      ${!exs.length ? '<p class="empty">Noch keine Übungen.</p>' : sel ? '' : '<p class="hint">Zahlen antippen zum Hochsetzen<br>Lange drücken zum Auswählen · Griff zum Verschieben</p>'}
     </main>
     ${sel ? `<div class="bar${rise ? ' rise' : ''}">
       <div class="info"><span>${selected.size} von ${exs.length} markiert · <a href="#" id="all">${selected.size === exs.length ? 'keine' : 'alle'}</a></span><button id="done">Fertig</button></div>
@@ -218,6 +259,7 @@ function planPage(plan) {
     li.onclick = e => {
       if (!tapped() || e.target.closest('.grip')) return;
       if (e.target.closest('.note')) return showNote(ex);
+      if (!sel && e.target.closest('.val')) return quickSheet(ex, rerender);
       if (!sel) return void (location.hash = `#/ex/${plan.id}/${ex.id}`);
       selected.has(ex.id) ? selected.delete(ex.id) : (selected.add(ex.id), popId = ex.id);
       rerender();
@@ -231,13 +273,28 @@ function planPage(plan) {
   });
   app.querySelectorAll('[data-d]').forEach(b => b.onclick = () => {
     const [dr, dk] = b.dataset.d.split(',').map(Number);
-    for (const ex of exs) if (selected.has(ex.id)) {
-      const before = dr ? ex.reps : ex.weight;
-      setVals(ex, ex.sets, Math.max(1, ex.reps + dr), Math.max(0, r1(ex.weight + dk)));
-      if ((dr ? ex.reps : ex.weight) !== before) flash[ex.id] = { k: dr ? 'r' : 'w', dir: dr + dk > 0 ? 'up' : 'down' };
-    }
+    for (const ex of exs) if (selected.has(ex.id)) bump(ex, dr, dk);
     save(); rerender();
   });
+}
+
+// ±1 Wdh (dr) oder ±1 kg (dk); merkt sich die Richtung für das Aufleuchten der Zeile.
+function bump(ex, dr, dk) {
+  const before = dr ? ex.reps : ex.weight;
+  setVals(ex, ex.sets, Math.max(1, ex.reps + dr), Math.max(0, r1(ex.weight + dk)));
+  if ((dr ? ex.reps : ex.weight) !== before) flash[ex.id] = { k: dr ? 'r' : 'w', dir: dr + dk > 0 ? 'up' : 'down' };
+}
+
+// Zahlen einer Übung antippen: Ziel geschafft, ein Tipp setzt es hoch. Das Menü schließt sofort, die Zeile leuchtet auf.
+function quickSheet(ex, done) {
+  sheet(`<h3 tabindex="-1" autofocus>${esc(ex.name)}</h3>
+    <p class="quick-now">${ex.sets} × ${ex.reps} · ${wt(ex.weight)}</p>
+    <div class="quick">${['1,0|+1 Wdh', '0,1|+1 kg', '-1,0|−1 Wdh', '0,-1|−1 kg'].map(s => s.split('|')).map(([d, l], i) =>
+      `<button class="${i < 2 ? 'primary' : ''}" data-q="${d}">${l}</button>`).join('')}</div>`, (d, close) =>
+    d.querySelectorAll('[data-q]').forEach(b => b.onclick = () => {
+      const [dr, dk] = b.dataset.q.split(',').map(Number);
+      bump(ex, dr, dk); save(); close(); done();
+    }));
 }
 
 // Am Griff ziehen: die Zeile hebt sich an und folgt dem Finger, die anderen rücken nach.
@@ -283,7 +340,7 @@ function exPage(plan, ex) {
         <div class="grid">
           <div><label for="s">Sätze</label><input id="s" name="s" type="number" inputmode="numeric" min="1" step="1" required value="${v.sets}"></div>
           <div><label for="r">Wdh</label><input id="r" name="r" type="number" inputmode="numeric" min="1" step="1" required value="${v.reps}"></div>
-          <div><label for="w">Gewicht kg</label><input id="w" name="w" inputmode="decimal" pattern="\\d{1,4}([.,]\\d)?" required placeholder="0" value="${v.weight === '' ? '' : kg(v.weight)}"></div>
+          <div><label for="w">Gewicht kg</label><input id="w" name="w" inputmode="decimal" pattern="\\d{1,4}([.,]\\d)?" placeholder="leer = KG" value="${v.weight ? kg(v.weight) : ''}"></div>
         </div>
         <label for="no">Notiz</label><textarea id="no" name="no" rows="2" placeholder="z. B. Sitz 4, Lehne 2, enger Griff">${esc(v.note || '')}</textarea>
         ${isNew ? '' : '<div class="actions"><button type="button" id="del" class="danger">Übung löschen</button></div>'}
@@ -309,7 +366,7 @@ function exPage(plan, ex) {
     const log = ex.log, i = +b.dataset.del, isLast = i === log.length - 1;
     const prev = isLast ? log[i - 1] : null;
     if (!confirm(`Eintrag vom ${day(log[i].t)} löschen?` +
-      (prev ? `\nDie aktuellen Werte gehen zurück auf ${prev.sets} × ${prev.reps} · ${kg(prev.weight)} kg.` : ''))) return;
+      (prev ? `\nDie aktuellen Werte gehen zurück auf ${prev.sets} × ${prev.reps} · ${wt(prev.weight)}.` : ''))) return;
     log.splice(i, 1);
     const last = log[log.length - 1];
     Object.assign(ex, { sets: last.sets, reps: last.reps, weight: last.weight });
@@ -324,18 +381,18 @@ const gainSince = (e, t) => scoreAt(e, t) > 0 ? (score(e) / scoreAt(e, t) - 1) *
 
 function stats(ex) {
   const log = ex.log;
-  const change = (a, b, key, label, unit = '') => a[key] === b[key] ? '' :
-    `<span class="${b[key] > a[key] ? 'up' : 'down'}">${label}${kg(a[key])} → ${kg(b[key])}${unit}</span>`;
+  const change = (a, b, key, label, f = kg) => a[key] === b[key] ? '' :
+    `<span class="${b[key] > a[key] ? 'up' : 'down'}">${label}${f(a[key])} → ${f(b[key])}</span>`;
   const items = log.map((e, i) => {
     const p = log[i - 1];
-    const text = p ? [change(p, e, 'weight', '', ' kg'), change(p, e, 'reps', 'Wdh '), change(p, e, 'sets', 'Sätze ')].filter(Boolean).join(' · ')
-      : `Start: ${e.sets} × ${e.reps} · ${kg(e.weight)} kg`;
+    const text = p ? [change(p, e, 'weight', '', wt), change(p, e, 'reps', 'Wdh '), change(p, e, 'sets', 'Sätze ')].filter(Boolean).join(' · ')
+      : `Start: ${e.sets} × ${e.reps} · ${wt(e.weight)}`;
     const del = log.length > 1 ? `<button class="icon" data-del="${i}" aria-label="Eintrag vom ${day(e.t)} löschen">${I.x}</button>` : '';
     return `<li><time>${day(e.t)}</time><span class="name">${text}</span>${del}</li>`;
   }).reverse().join('');
   const g = gainSince(ex, Date.now() - 30 * D);
   return `<h2>Verlauf</h2>
-    ${log.length > 1 ? chart(log.map(e => [e.t, score(e)]), 'Score', g === null ? '' : `Letzte 30 Tage <b>${pct(g)}</b>`) : ''}
+    ${log.length > 1 ? chart(log.map(e => [e.t, score(e)]), ex.weight ? 'Score' : 'Wiederholungen', g === null ? '' : `Letzte 30 Tage <b>${pct(g)}</b>`) : ''}
     <ul class="log">${items}</ul>`;
 }
 
@@ -347,7 +404,7 @@ function progressPage() {
   const now = Date.now();
   const exs = db.plans.flatMap(p => p.exercises.map(ex => ({ p, ex }))).filter(({ ex }) => ex.log.length && score(ex.log[0]) > 0);
   const head = `<header>${back('#/')}<h1>Fortschritt</h1></header>`;
-  if (!exs.length) { app.innerHTML = `${head}<main><p class="empty">Noch keine Übungen mit Gewicht.</p></main>`; return; }
+  if (!exs.length) { app.innerHTML = `${head}<main><p class="empty">Noch keine Übungen.</p></main>`; return; }
   const oldest = Math.min(...exs.map(({ ex }) => ex.log[0].t));
   const avail = ['m', ...(now - oldest > 30 * D ? ['y'] : []), ...(now - oldest > 365 * D ? ['all'] : [])];
   if (!avail.includes(period)) period = 'm';
@@ -378,7 +435,7 @@ function progressPage() {
       ${chart(total.pts, 'Alle Übungen', `<b>${pct(total.gain)}</b> ${text}`, ' %')}
       ${plans.length > 1 ? `<h2>Pläne</h2>${ranking(plans)}` : ''}
       <h2>Übungen</h2>${ranking(rows)}
-      <p class="hint">Jede Übung zählt gleich viel, egal wie schwer. Grundlage ist der Score aus Gewicht und Wiederholungen.</p>
+      <p class="hint">Jede Übung zählt gleich viel, egal wie schwer. Grundlage ist der Score aus Gewicht und Wiederholungen, bei Körpergewicht zählen die Wiederholungen.</p>
     </main>`;
   app.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { period = b.dataset.p; progressPage(); });
 }
