@@ -30,6 +30,7 @@ function clean(d) {
   const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   return { ...d, plans: d.plans.filter(obj).map(p => ({
     ...p, id: str(p.id, id()), name: str(p.name, 'Plan'), seen: Number.isFinite(p.seen) ? p.seen : undefined,
+    days: Array.isArray(p.days) ? p.days.filter(n => Number.isInteger(n) && n >= 0 && n < 7) : [], skip: p.skip === true,
     exercises: (Array.isArray(p.exercises) ? p.exercises : []).filter(obj).map(e => {
       const x = { ...e, id: str(e.id, id()), name: str(e.name, 'Übung'), note: typeof e.note === 'string' ? e.note : '',
         sets: int(e.sets, 3), reps: int(e.reps, 10), weight: wt(e.weight, 0) };
@@ -77,7 +78,7 @@ function setVals(ex, sets, reps, weight, now = Date.now()) {
 function route() {
   const [, page, a, b] = location.hash.split('/');
   const plan = db.plans.find(p => p.id === a);
-  if (page === 'plan' && plan) { plan.seen = Date.now(); save(); return planPage(plan); }
+  if (page === 'plan' && plan) { opened(plan); plan.seen = Date.now(); save(); return planPage(plan); }
   if (page === 'ex' && plan) return exPage(plan, plan.exercises.find(e => e.id === b));
   if (page === 'fortschritt') return progressPage();
   homePage();
@@ -86,11 +87,12 @@ function route() {
 // Seitenwechsel: tiefer = von rechts herein, zurück = nach rechts hinaus (View Transitions).
 const depth = h => { const p = h.split('/')[1]; return p === 'ex' ? 2 : p ? 1 : 0; };
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
-let lastHash = location.hash;
+let lastHash = location.hash, cameFrom = ''; // cameFrom: Seite, von der aus man tiefer gegangen ist (für „Zurück“)
 addEventListener('hashchange', () => {
   mode = 'view'; selected.clear();
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
   const dir = depth(location.hash) >= depth(lastHash) ? 'forward' : 'back';
+  if (depth(location.hash) > depth(lastHash)) cameFrom = lastHash;
   lastHash = location.hash;
   if (!document.startViewTransition || calm.matches) return route();
   document.documentElement.dataset.dir = dir;
@@ -139,15 +141,45 @@ const ago = t => {
   return d < 1 ? 'heute' : d < 2 ? 'gestern' : d < 14 ? `vor ${d} Tagen` : `vor ${Math.floor(d / 7)} Wochen`;
 };
 
+// Wochentage wie Date.getDay (0 = So), angezeigt ab Montag.
+const DAYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'], WEEK = [1, 2, 3, 4, 5, 6, 0];
+const dayList = p => WEEK.filter(n => p.days?.includes(n)).map(n => DAYS[n]).join(', ');
+
+// Welcher Plan ist dran? Herausgenommene Pläne (z. B. Bauch) nie.
+// 1. Pläne mit dem heutigen Wochentag: „heute“.
+// 2. Sonst die Reihenfolge der Pläne ohne Tage, von oben nach unten (siehe rotation).
+// 3. Gibt es keine solchen, der Plan mit dem nächsten Trainingstag.
+const usable = () => db.plans.filter(p => p.exercises.length && !p.skip);
+// Reihenfolge: db.next zeigt auf den Plan, der dran ist. Erst wenn genau der geöffnet wird
+// (geöffnet = trainiert, man öffnet ihn im Gym, um die Ziele abzulesen), rückt sie eins weiter.
+function rotation() {
+  const ok = usable(), rot = ok.filter(p => !p.days.length);
+  if (!(rot.length > 1 || (rot.length && ok.length > 1))) return { rot: [], cur: null };
+  return { rot, cur: rot.find(p => p.id === db.next) || rot[0] };
+}
+function opened(plan) {
+  const { rot, cur } = rotation();
+  if (plan === cur) db.next = rot[(rot.indexOf(cur) + 1) % rot.length].id;
+}
+function upNext() {
+  const ok = usable(), today = new Date().getDay();
+  const now = ok.filter(p => p.days.includes(today));
+  if (now.length) return { plans: now, tag: 'heute' };
+  const { cur } = rotation();
+  if (cur) return { plans: [cur], tag: 'als Nächstes' };
+  for (let k = 1; k < 7; k++) {
+    const p = ok.filter(p => p.days.includes((today + k) % 7));
+    if (p.length) return { plans: p, tag: k === 1 ? 'morgen' : DAYS[(today + k) % 7] };
+  }
+  return { plans: [] };
+}
+
 function homePage() {
   const any = db.plans.some(p => p.exercises.length);
-  // Ein Plan wird im Gym geöffnet, um die Ziele abzulesen: „zuletzt geöffnet“ = zuletzt trainiert.
-  // Als Nächstes ist der Plan dran, der am längsten nicht offen war (erst ab zwei Plänen mit Übungen).
-  const used = db.plans.filter(p => p.exercises.length);
-  const next = used.length > 1 && used.some(p => p.seen) ? used.reduce((a, b) => (b.seen || 0) < (a.seen || 0) ? b : a) : null;
+  const up = upNext();
   const sub = p => {
     const n = p.exercises.length;
-    return [n === 1 ? '1 Übung' : `${n} Übungen`, p.seen && ago(p.seen), p === next && '<b>als Nächstes</b>'].filter(Boolean).join(' · ');
+    return [dayList(p) || (n === 1 ? '1 Übung' : `${n} Übungen`), p.skip && 'nebenbei', p.seen && ago(p.seen)].filter(Boolean).join(' · ');
   };
   app.innerHTML = `
     <header><h1>Trainingspläne</h1>
@@ -160,24 +192,26 @@ function homePage() {
     </header>
     <main>
       <ul class="list" id="plans">${db.plans.map(p => `
-        <li class="tap plan${p === next ? ' next' : ''}" data-id="${p.id}"><span class="name">${esc(p.name)}<small>${sub(p)}</small></span>
-          <span class="chev">${I.next}</span></li>`).join('')}
+        <li class="tap plan" data-id="${p.id}"><span class="grip" aria-label="Verschieben">${I.grip}</span>
+          <span class="name">${esc(p.name)}<small>${sub(p)}</small></span>
+          ${up.plans.includes(p) ? `<b class="tag">${up.tag}</b>` : `<span class="chev">${I.next}</span>`}</li>`).join('')}
       </ul>
-      ${db.plans.length ? '<p class="hint">Lange drücken zum Umbenennen oder Löschen</p>' : '<p class="empty">Noch kein Plan. Leg unten einen an.</p>'}
+      ${db.plans.length ? '<p class="hint">Lange drücken: Tage, Umbenennen, Löschen<br>Am Griff ziehen: Reihenfolge</p>' : '<p class="empty">Noch kein Plan. Leg unten einen an.</p>'}
     </main>
     <div class="bar"><button id="add">+ Plan</button></div>`;
   app.querySelectorAll('#plans li').forEach(li => {
     const plan = db.plans.find(p => p.id === li.dataset.id);
-    longPress(li, () => planSheet(plan));
-    li.onclick = () => tapped() && (location.hash = `#/plan/${plan.id}`);
+    longPress(li, () => planSheet(plan), e => e.target.closest('.grip'));
+    li.onclick = e => { if (tapped() && !e.target.closest('.grip')) location.hash = `#/plan/${plan.id}`; };
   });
+  dragSort(app.querySelector('#plans'), db.plans, () => { save(); homePage(); });
   app.querySelector('#add').onclick = () => sheet(`<h3>Neuer Plan</h3>
     <form class="add" id="np"><input name="n" placeholder="z. B. Beine" required autofocus aria-label="Name des Plans" enterkeyhint="done"><button class="primary">Anlegen</button></form>`,
     (d, close) => d.querySelector('#np').onsubmit = e => {
       e.preventDefault();
       const n = e.target.n.value.trim();
       if (!n) return;
-      db.plans.push({ id: uid(), name: n, exercises: [] });
+      db.plans.push({ id: uid(), name: n, exercises: [], days: [], skip: false });
       save(); close(); homePage();
     });
   const menu = app.querySelector('#menu');
@@ -205,7 +239,19 @@ function planSheet(plan) {
   const n = plan.exercises.length;
   sheet(`<h3 tabindex="-1" autofocus>${esc(plan.name)}</h3>
     <form class="add" id="rn"><input name="n" value="${esc(plan.name)}" required aria-label="Name des Plans" enterkeyhint="done"><button class="primary">Umbenennen</button></form>
+    <p class="sheet-label" id="dl">Trainingstage</p>
+    <div class="days" role="group" aria-labelledby="dl">${WEEK.map(n =>
+      `<button type="button" data-day="${n}" aria-pressed="${plan.days.includes(n)}">${DAYS[n]}</button>`).join('')}</div>
+    <p class="sheet-hint">Ohne Tage läuft der Plan in der Reihenfolge der Startseite mit.</p>
+    <label class="toggle"><input type="checkbox" id="skip" ${plan.skip ? 'checked' : ''}><span>Nebenbei<small>Nicht in der Reihenfolge beachten</small></span></label>
     <button class="danger wide" id="pd">Plan löschen</button>`, (d, close) => {
+    // Tage und „Nebenbei“ gelten sofort, die Startseite dahinter zieht mit.
+    d.querySelectorAll('[data-day]').forEach(b => b.onclick = () => {
+      const n = +b.dataset.day, on = !plan.days.includes(n);
+      plan.days = on ? [...plan.days, n] : plan.days.filter(x => x !== n);
+      b.setAttribute('aria-pressed', on); save(); homePage();
+    });
+    d.querySelector('#skip').onchange = e => { plan.skip = e.target.checked; save(); homePage(); };
     d.querySelector('#rn').onsubmit = e => {
       e.preventDefault();
       const name = e.target.n.value.trim();
@@ -332,8 +378,10 @@ function showNote(ex) {
 function exPage(plan, ex) {
   const isNew = !ex;
   const v = ex || { name: '', note: '', sets: 3, reps: 10, weight: '' };
+  // Von der Fortschritts-Seite geöffnet: Zurück, Speichern und Löschen führen dorthin, sonst in den Plan.
+  const ret = cameFrom === '#/fortschritt' ? '#/fortschritt' : `#/plan/${plan.id}`;
   app.innerHTML = `
-    <header>${back(`#/plan/${plan.id}`)}<h1>${isNew ? 'Neue Übung' : esc(v.name)}</h1></header>
+    <header>${back(ret)}<h1>${isNew ? 'Neue Übung' : esc(v.name)}</h1></header>
     <main>
       <form id="f">
         <label for="n">Übung / Maschine</label><input id="n" name="n" value="${esc(v.name)}" required placeholder="z. B. Butterfly">
@@ -356,11 +404,11 @@ function exPage(plan, ex) {
     target.note = f.no.value.trim();
     setVals(target, num(f.s.value), num(f.r.value), r1(num(f.w.value)));
     if (isNew) plan.exercises.push(target);
-    save(); location.hash = `#/plan/${plan.id}`;
+    save(); location.hash = ret;
   };
   app.querySelector('#del')?.addEventListener('click', () => {
     if (!confirm(`„${ex.name}“ und ihren Verlauf löschen?`)) return;
-    plan.exercises = plan.exercises.filter(x => x !== ex); save(); location.hash = `#/plan/${plan.id}`;
+    plan.exercises = plan.exercises.filter(x => x !== ex); save(); location.hash = ret;
   });
   app.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
     const log = ex.log, i = +b.dataset.del, isLast = i === log.length - 1;
@@ -374,6 +422,8 @@ function exPage(plan, ex) {
   });
 }
 
+// Ein Punkt pro Tag (der letzte Stand), sonst gibt es senkrechte Sprünge bei mehreren Änderungen am selben Tag.
+const perDay = pts => [...new Map(pts.map(p => [day(p[0]), p])).values()];
 const pct = g => signed(Math.abs(g) < 10 ? r1(g) : Math.round(g), ' %');
 // Score einer Übung zum Zeitpunkt t (vor dem ersten Eintrag gilt der Startwert).
 const scoreAt = (e, t) => { let s = score(e.log[0]); for (const l of e.log) { if (l.t > t) break; s = score(l); } return s; };
@@ -391,8 +441,9 @@ function stats(ex) {
     return `<li><time>${day(e.t)}</time><span class="name">${text}</span>${del}</li>`;
   }).reverse().join('');
   const g = gainSince(ex, Date.now() - 30 * D);
+  const pts = perDay(log.map(e => [e.t, score(e)]));
   return `<h2>Verlauf</h2>
-    ${log.length > 1 ? chart(log.map(e => [e.t, score(e)]), ex.weight ? 'Score' : 'Wiederholungen', g === null ? '' : `Letzte 30 Tage <b>${pct(g)}</b>`) : ''}
+    ${pts.length > 1 ? chart(pts, ex.weight ? 'Score' : 'Wiederholungen', g === null ? '' : `Letzte 30 Tage <b>${pct(g)}</b>`) : ''}
     <ul class="log">${items}</ul>`;
 }
 
@@ -457,7 +508,7 @@ function ranking(items) {
 // durchschnittliche Score-Veränderung der Übungen, die es davor schon gab. So zählt jede Übung
 // gleich viel, und eine neu angelegte Übung drückt die Kurve nicht nach unten.
 function overall(exs) {
-  const times = [...new Set(exs.flatMap(e => e.log.map(l => l.t)))].sort((a, b) => a - b);
+  const times = perDay(exs.flatMap(e => e.log.map(l => l.t)).sort((a, b) => a - b).map(t => [t])).map(([t]) => t);
   const at = (e, t) => { let s = 0; for (const l of e.log) if (l.t <= t) s = score(l); return s; };
   let v = 100, prev = null;
   return times.map(t => {
