@@ -474,23 +474,33 @@ function trainingSheet(ex, done) {
   });
 }
 
-// „10 · 9 · 8 Wdh · 40 kg“, bei unterschiedlichen Gewichten „10 × 40 kg · 8 × 42,5 kg“.
-const setsText = sets => sets.every(x => x.weight === sets[0].weight)
-  ? `${sets.map(x => x.reps).join(' · ')} Wdh · ${wt(sets[0].weight)}` : sets.map(x => `${x.reps} × ${wt(x.weight)}`).join(' · ');
-
+// Verlauf: Zieländerungen und eingetragene Trainings, neueste oben. Trainings mit einer Zeile pro Satz,
+// jeder Eintrag mit seinem Score und der Veränderung zum Eintrag davor.
 function stats(ex) {
   const log = ex.log;
   const change = (a, b, key, label, f = kg) => a[key] === b[key] ? '' :
     `<span class="${b[key] > a[key] ? 'up' : 'down'}">${label}${f(a[key])} → ${f(b[key])}</span>`;
-  const items = log.map((e, i) => {
-    const p = log[i - 1];
-    const text = p ? [change(p, e, 'weight', '', wt), change(p, e, 'reps', 'Wdh '), change(p, e, 'sets', 'Sätze ')].filter(Boolean).join(' · ')
-      : `Start: ${e.sets} × ${e.reps} · ${wt(e.weight)}`;
-    const del = log.length > 1 ? `<button class="icon" data-del="${i}" aria-label="Eintrag vom ${day(e.t)} löschen">${I.x}</button>` : '';
-    return [e.t, `<li><time>${day(e.t)}</time><span class="name">${text}</span>${del}</li>`];
-  }).concat((ex.sessions || []).map((s, i) => [s.t, `<li class="sess"><time>${day(s.t)}</time><span class="name">Training: ${setsText(s.sets)}</span>
-    <button class="icon" data-sdel="${i}" aria-label="Training vom ${day(s.t)} löschen">${I.x}</button></li>`]))
-    .sort((a, b) => b[0] - a[0]).map(x => x[1]).join('');
+  const entries = [...log.map((e, i) => ({ t: e.t, sc: score(e), kind: i ? 'Ziel' : 'Start', i, e })),
+    ...(ex.sessions || []).map((s, i) => ({ t: s.t, sc: sessScore(s), kind: 'Training', i, s }))].sort((a, b) => a.t - b.t);
+  entries.forEach((x, k) => x.d = k ? (x.sc / entries[k - 1].sc - 1) * 100 : null);
+  const items = entries.reverse().map(x => {
+    const del = x.s ? `<button class="icon" data-sdel="${x.i}" aria-label="Training vom ${day(x.t)} löschen">${I.x}</button>`
+      : log.length > 1 ? `<button class="icon" data-del="${x.i}" aria-label="Eintrag vom ${day(x.t)} löschen">${I.x}</button>` : '';
+    const delta = x.d === null ? '' : Math.abs(x.d) < 0.05 ? '<span class="delta">±0 %</span>'
+      : `<span class="delta${x.d > 0 ? ' up' : ''}">${pct(x.d)}</span>`;
+    let body;
+    if (x.s) {
+      const rms = x.s.sets.map(y => rm(y.weight, y.reps)), best = rms.indexOf(Math.max(...rms)), mark = rms.some(r => r !== rms[0]);
+      body = `<ol class="sets">${x.s.sets.map((y, j) => `<li${mark && j === best ? ' class="best"' : ''}><span>Satz ${j + 1}</span>
+        <span><b>${y.reps}</b> Wdh</span><span>${y.weight ? `<b>${kg(y.weight)}</b> kg` : '<b>KG</b>'}</span>${mark && j === best ? '<em>bester Satz</em>' : ''}</li>`).join('')}</ol>`;
+    } else {
+      const p = log[x.i - 1], e = x.e;
+      body = `<p class="chg">${p ? [change(p, e, 'weight', '', wt), change(p, e, 'reps', 'Wdh '), change(p, e, 'sets', 'Sätze ')].filter(Boolean).join(' · ')
+        : `${e.sets} × ${e.reps} · ${wt(e.weight)}`}</p>`;
+    }
+    return `<li class="entry"><div class="eh"><time>${day(x.t)}</time><span class="kind">${x.kind}</span>
+      <span class="sc">Score ${kg(r1(x.sc))}</span>${delta}${del}</div>${body}</li>`;
+  }).join('');
   const g = gainSince(ex, Date.now() - 30 * D);
   const pts = series(ex);
   return `<h2>Verlauf</h2>

@@ -74,7 +74,7 @@
   figure svg { width:100%; height:auto; }
   svg text { fill:var(--dim); font-size:11px; }
   .log { list-style:none; margin:0; padding:0; font-size:15px; }
-  .log li { display:flex; align-items:center; gap:12px; padding:4px 0; min-height:44px; border-bottom:1px solid var(--line); }
+  .log > li { display:flex; align-items:center; gap:12px; padding:4px 0; min-height:44px; border-bottom:1px solid var(--line); }
   .log time { color:var(--dim); width:72px; flex:none; font-variant-numeric:tabular-nums; }
   .up { color:var(--acc); } .down { color:var(--bad); }
 
@@ -138,7 +138,20 @@
   .set i { font-style:normal; color:var(--dim); font-size:14px; }
   .set input { padding:10px; text-align:center; font-variant-numeric:tabular-nums; }
   .set .icon { min-width:42px; }
-  .log li.sess .name { color:var(--dim); }
+  .log > li.entry { display:block; padding:10px 0 12px; }
+  .eh { display:flex; align-items:center; gap:10px; min-height:30px; }
+  .eh time { width:auto; }
+  .eh .kind { font-weight:600; }
+  .eh .sc { flex:1; color:var(--dim); font-size:13px; font-variant-numeric:tabular-nums; }
+  .eh .delta { font-weight:600; color:var(--dim); font-variant-numeric:tabular-nums; }
+  .eh .delta.up { color:var(--acc); }
+  .eh .icon { margin:-6px -10px -6px -4px; }
+  .chg { margin:2px 0 0; }
+  .sets { list-style:none; margin:4px 0 0; padding:0; }
+  .sets li { display:grid; grid-template-columns:62px 72px auto 1fr; align-items:baseline; padding:3px 0; font-variant-numeric:tabular-nums; }
+  .sets li > span:first-child { color:var(--dim); font-size:14px; }
+  .sets b { font-weight:600; }
+  .sets em { justify-self:end; font-style:normal; font-size:13px; color:var(--acc); }
   li.ex .val { align-self:stretch; display:flex; align-items:center; padding:0 10px; margin-right:-10px; border-radius:10px; transition:background-color .2s; }
   li.ex .val:active { background:var(--raise); }
 
