@@ -35,7 +35,7 @@ function clean(d) {
       const x = { ...e, id: str(e.id, id()), name: str(e.name, 'Übung'), note: typeof e.note === 'string' ? e.note : '',
         sets: int(e.sets, 3), reps: int(e.reps, 10), weight: wt(e.weight, 0) };
       x.log = (Array.isArray(e.log) ? e.log : []).filter(l => obj(l) && Number.isFinite(l.t))
-        .map(l => ({ t: l.t, sets: int(l.sets, x.sets), reps: int(l.reps, x.reps), weight: wt(l.weight, x.weight) }))
+        .map(l => ({ t: l.t, sets: int(l.sets, x.sets), reps: int(l.reps, x.reps), weight: wt(l.weight, x.weight), ...(l.auto === true && { auto: true }) }))
         .sort((a, b) => a.t - b.t);
       if (!x.log.length) x.log.push({ t: Date.now(), sets: x.sets, reps: x.reps, weight: x.weight });
       x.sessions = (Array.isArray(e.sessions) ? e.sessions : []).filter(s => obj(s) && Number.isFinite(s.t) && Array.isArray(s.sets))
@@ -406,7 +406,15 @@ function exPage(plan, ex) {
   app.querySelectorAll('[data-sdel]').forEach(b => b.onclick = () => {
     const s = ex.sessions[+b.dataset.sdel];
     if (!confirm(`Training vom ${day(s.t)} löschen?`)) return;
-    ex.sessions = ex.sessions.filter(x => x !== s); save(); exPage(plan, ex);
+    ex.sessions = ex.sessions.filter(x => x !== s);
+    // Hatte das Training das Ziel angehoben, geht das mit weg.
+    const a = ex.log.findIndex((l, i) => i && l.auto && day(l.t) === day(s.t));
+    if (a > 0) {
+      ex.log.splice(a, 1);
+      const last = ex.log[ex.log.length - 1];
+      Object.assign(ex, { sets: last.sets, reps: last.reps, weight: last.weight });
+    }
+    save(); exPage(plan, ex);
   });
   app.querySelector('#f').onsubmit = e => {
     e.preventDefault();
@@ -447,7 +455,9 @@ const gainSince = (e, t) => { const a = scoreAt(e, t), s = series(e); return a >
 
 // Optional: was im Training wirklich geschafft wurde, pro Satz. Vorausgefüllt mit den Zielwerten
 // (oder dem heutigen Eintrag); pro Tag bleibt ein Training, erneutes Speichern ersetzt es.
-// Die Zielwerte auf der Planseite bleiben davon unberührt.
+// War der beste Satz besser als das Ziel, übernimmt das Ziel dessen Wdh und Gewicht (Satzanzahl bleibt);
+// ein schwacher Tag senkt das Ziel nie.
+// ponytail: wird ein Tippfehler am selben Tag korrigiert, bleibt ein zu hoch übernommenes Ziel stehen; dann oben von Hand ändern.
 function trainingSheet(ex, done) {
   const today = (ex.sessions || []).find(s => day(s.t) === day(Date.now()));
   let rows = today ? today.sets.map(s => ({ ...s })) : Array.from({ length: ex.sets }, () => ({ reps: ex.reps, weight: ex.weight }));
@@ -469,6 +479,11 @@ function trainingSheet(ex, done) {
     d.querySelector('#tf').onsubmit = e => {
       e.preventDefault(); read();
       ex.sessions = (ex.sessions || []).filter(s => s !== today).concat({ t: Date.now(), sets: rows });
+      const best = rows.reduce((a, b) => rm(b.weight, b.reps) > rm(a.weight, a.reps) ? b : a);
+      if (rm(best.weight, best.reps) > score(ex)) {
+        setVals(ex, ex.sets, best.reps, best.weight);
+        ex.log[ex.log.length - 1].auto = true; // vom Training übernommen: im Verlauf steht nur das Training
+      }
       save(); close(); done();
     };
   });
@@ -480,7 +495,7 @@ function stats(ex) {
   const log = ex.log;
   const change = (a, b, key, label, f = kg) => a[key] === b[key] ? '' :
     `<span class="${b[key] > a[key] ? 'up' : 'down'}">${label}${f(a[key])} → ${f(b[key])}</span>`;
-  const entries = [...log.map((e, i) => ({ t: e.t, sc: score(e), kind: i ? 'Ziel' : 'Start', i, e })),
+  const entries = [...log.map((e, i) => ({ t: e.t, sc: score(e), kind: i ? 'Ziel' : 'Start', i, e })).filter(x => !x.e.auto),
     ...(ex.sessions || []).map((s, i) => ({ t: s.t, sc: sessScore(s), kind: 'Training', i, s }))].sort((a, b) => a.t - b.t);
   entries.forEach((x, k) => x.d = k ? (x.sc / entries[k - 1].sc - 1) * 100 : null);
   const items = entries.reverse().map(x => {
