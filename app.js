@@ -38,6 +38,9 @@ function clean(d) {
         .map(l => ({ t: l.t, sets: int(l.sets, x.sets), reps: int(l.reps, x.reps), weight: wt(l.weight, x.weight) }))
         .sort((a, b) => a.t - b.t);
       if (!x.log.length) x.log.push({ t: Date.now(), sets: x.sets, reps: x.reps, weight: x.weight });
+      x.sessions = (Array.isArray(e.sessions) ? e.sessions : []).filter(s => obj(s) && Number.isFinite(s.t) && Array.isArray(s.sets))
+        .map(s => ({ t: s.t, sets: s.sets.filter(obj).map(y => ({ reps: int(y.reps, x.reps), weight: wt(y.weight, x.weight) })) }))
+        .filter(s => s.sets.length).sort((a, b) => a.t - b.t);
       return x;
     }) })) };
 }
@@ -59,7 +62,10 @@ const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 // und „Wdh hoch, dann Gewicht hoch und Wdh zurück“ zählt trotzdem als Fortschritt.
 // Bei 0 kg (Körpergewicht, z. B. Klimmzüge) zählen die Wiederholungen.
 // ponytail: wechselt eine Übung von 0 kg auf Zusatzgewicht, springt der Score; Körpergewicht als Einstellung, falls das vorkommt.
-const score = e => e.weight > 0 ? e.weight * (1 + e.reps / 30) : e.reps;
+// Die Anzahl der Sätze zählt nicht: Zielwerte = Score eines Satzes, eingetragenes Training = sein bester Satz.
+const rm = (w, r) => w > 0 ? w * (1 + r / 30) : r;
+const score = e => rm(e.weight, e.reps);
+const sessScore = s => Math.max(...s.sets.map(x => rm(x.weight, x.reps)));
 const wt = n => n ? `${kg(n)} kg` : 'KG';
 const same = (a, b) => a.sets === b.sets && a.reps === b.reps && a.weight === b.weight;
 const back = href => `<a class="back icon" href="${href}" aria-label="Zurück">${I.back}</a>`;
@@ -395,7 +401,13 @@ function exPage(plan, ex) {
       </form>
       ${isNew ? '' : stats(ex)}
     </main>
-    <div class="bar"><button class="primary" form="f">Speichern</button></div>`;
+    <div class="bar">${isNew ? '' : '<button type="button" id="tr">Training eintragen</button>'}<button class="primary" form="f">Speichern</button></div>`;
+  app.querySelector('#tr')?.addEventListener('click', () => trainingSheet(ex, () => exPage(plan, ex)));
+  app.querySelectorAll('[data-sdel]').forEach(b => b.onclick = () => {
+    const s = ex.sessions[+b.dataset.sdel];
+    if (!confirm(`Training vom ${day(s.t)} löschen?`)) return;
+    ex.sessions = ex.sessions.filter(x => x !== s); save(); exPage(plan, ex);
+  });
   app.querySelector('#f').onsubmit = e => {
     e.preventDefault();
     const f = e.target;
@@ -425,9 +437,46 @@ function exPage(plan, ex) {
 // Ein Punkt pro Tag (der letzte Stand), sonst gibt es senkrechte Sprünge bei mehreren Änderungen am selben Tag.
 const perDay = pts => [...new Map(pts.map(p => [day(p[0]), p])).values()];
 const pct = g => signed(Math.abs(g) < 10 ? r1(g) : Math.round(g), ' %');
-// Score einer Übung zum Zeitpunkt t (vor dem ersten Eintrag gilt der Startwert).
-const scoreAt = (e, t) => { let s = score(e.log[0]); for (const l of e.log) { if (l.t > t) break; s = score(l); } return s; };
-const gainSince = (e, t) => scoreAt(e, t) > 0 ? (score(e) / scoreAt(e, t) - 1) * 100 : null;
+// Score-Verlauf einer Übung, ein Punkt pro Tag: die Zielwerte, an Tagen mit eingetragenem Training dessen echte Sätze.
+const dayStart = t => new Date(t).setHours(0, 0, 0, 0);
+const series = ex => perDay([...ex.log.map(l => [l.t, score(l), 0]), ...(ex.sessions || []).map(s => [s.t, sessScore(s), 1])]
+  .sort((a, b) => dayStart(a[0]) - dayStart(b[0]) || a[2] - b[2] || a[0] - b[0])).map(([t, v]) => [t, v]);
+// Score zum Zeitpunkt t (vor dem ersten Eintrag gilt der Startwert) und Zuwachs seitdem bis heute.
+const scoreAt = (e, t) => { const s = series(e); let v = s[0][1]; for (const [pt, pv] of s) { if (pt > t) break; v = pv; } return v; };
+const gainSince = (e, t) => { const a = scoreAt(e, t), s = series(e); return a > 0 ? (s[s.length - 1][1] / a - 1) * 100 : null; };
+
+// Optional: was im Training wirklich geschafft wurde, pro Satz. Vorausgefüllt mit den Zielwerten
+// (oder dem heutigen Eintrag); pro Tag bleibt ein Training, erneutes Speichern ersetzt es.
+// Die Zielwerte auf der Planseite bleiben davon unberührt.
+function trainingSheet(ex, done) {
+  const today = (ex.sessions || []).find(s => day(s.t) === day(Date.now()));
+  let rows = today ? today.sets.map(s => ({ ...s })) : Array.from({ length: ex.sets }, () => ({ reps: ex.reps, weight: ex.weight }));
+  sheet(`<h3 tabindex="-1" autofocus>${esc(ex.name)}</h3>
+    <p class="quick-now">Ziel ${ex.sets} × ${ex.reps} · ${wt(ex.weight)}</p>
+    <form id="tf"><div id="rows"></div>
+      <button type="button" class="wide" id="more">+ Satz</button><button class="primary wide">Training speichern</button></form>`, (d, close) => {
+    const box = d.querySelector('#rows');
+    const read = () => rows = rows.map((r, i) => ({
+      reps: Math.max(1, Math.round(num(box.querySelector(`[name=r${i}]`).value)) || r.reps),
+      weight: Math.max(0, r1(num(box.querySelector(`[name=w${i}]`).value)) || 0) }));
+    const draw = () => box.innerHTML = rows.map((r, i) => `<div class="set"><span>Satz ${i + 1}</span>
+      <input name="r${i}" type="number" inputmode="numeric" min="1" step="1" required value="${r.reps}" aria-label="Wiederholungen Satz ${i + 1}"><i>Wdh</i>
+      <input name="w${i}" inputmode="decimal" pattern="\\d{1,4}([.,]\\d)?" placeholder="KG" value="${r.weight ? kg(r.weight) : ''}" aria-label="Gewicht Satz ${i + 1} in kg"><i>kg</i>
+      ${rows.length > 1 ? `<button type="button" class="icon" data-rm="${i}" aria-label="Satz ${i + 1} entfernen">${I.x}</button>` : '<span></span>'}</div>`).join('');
+    draw();
+    d.querySelector('#more').onclick = () => { read(); rows.push({ ...rows[rows.length - 1] }); draw(); };
+    box.onclick = e => { const b = e.target.closest('[data-rm]'); if (b) { read(); rows.splice(+b.dataset.rm, 1); draw(); } };
+    d.querySelector('#tf').onsubmit = e => {
+      e.preventDefault(); read();
+      ex.sessions = (ex.sessions || []).filter(s => s !== today).concat({ t: Date.now(), sets: rows });
+      save(); close(); done();
+    };
+  });
+}
+
+// „10 · 9 · 8 Wdh · 40 kg“, bei unterschiedlichen Gewichten „10 × 40 kg · 8 × 42,5 kg“.
+const setsText = sets => sets.every(x => x.weight === sets[0].weight)
+  ? `${sets.map(x => x.reps).join(' · ')} Wdh · ${wt(sets[0].weight)}` : sets.map(x => `${x.reps} × ${wt(x.weight)}`).join(' · ');
 
 function stats(ex) {
   const log = ex.log;
@@ -438,10 +487,12 @@ function stats(ex) {
     const text = p ? [change(p, e, 'weight', '', wt), change(p, e, 'reps', 'Wdh '), change(p, e, 'sets', 'Sätze ')].filter(Boolean).join(' · ')
       : `Start: ${e.sets} × ${e.reps} · ${wt(e.weight)}`;
     const del = log.length > 1 ? `<button class="icon" data-del="${i}" aria-label="Eintrag vom ${day(e.t)} löschen">${I.x}</button>` : '';
-    return `<li><time>${day(e.t)}</time><span class="name">${text}</span>${del}</li>`;
-  }).reverse().join('');
+    return [e.t, `<li><time>${day(e.t)}</time><span class="name">${text}</span>${del}</li>`];
+  }).concat((ex.sessions || []).map((s, i) => [s.t, `<li class="sess"><time>${day(s.t)}</time><span class="name">Training: ${setsText(s.sets)}</span>
+    <button class="icon" data-sdel="${i}" aria-label="Training vom ${day(s.t)} löschen">${I.x}</button></li>`]))
+    .sort((a, b) => b[0] - a[0]).map(x => x[1]).join('');
   const g = gainSince(ex, Date.now() - 30 * D);
-  const pts = perDay(log.map(e => [e.t, score(e)]));
+  const pts = series(ex);
   return `<h2>Verlauf</h2>
     ${pts.length > 1 ? chart(pts, ex.weight ? 'Score' : 'Wiederholungen', g === null ? '' : `Letzte 30 Tage <b>${pct(g)}</b>`) : ''}
     <ul class="log">${items}</ul>`;
@@ -453,26 +504,26 @@ let period = 'm';
 
 function progressPage() {
   const now = Date.now();
-  const exs = db.plans.flatMap(p => p.exercises.map(ex => ({ p, ex }))).filter(({ ex }) => ex.log.length && score(ex.log[0]) > 0);
+  const exs = db.plans.flatMap(p => p.exercises.map(ex => ({ p, ex }))).filter(({ ex }) => ex.log.length && series(ex)[0][1] > 0);
   const head = `<header>${back('#/')}<h1>Fortschritt</h1></header>`;
   if (!exs.length) { app.innerHTML = `${head}<main><p class="empty">Noch keine Übungen.</p></main>`; return; }
-  const oldest = Math.min(...exs.map(({ ex }) => ex.log[0].t));
+  const oldest = Math.min(...exs.map(({ ex }) => series(ex)[0][0]));
   const avail = ['m', ...(now - oldest > 30 * D ? ['y'] : []), ...(now - oldest > 365 * D ? ['all'] : [])];
   if (!avail.includes(period)) period = 'm';
   const [, days, text] = SPANS[period];
   const start = period === 'all' ? oldest : now - days * D;
 
   // Gesamtkurve im Zeitraum, gemessen am Stand zu Beginn des Zeitraums (= 0 %).
-  const series = list => {
+  const curve = list => {
     const pts = overall(list);
     let v0 = pts[0].v;
     for (const p of pts) { if (p.t > start) break; v0 = p.v; }
     const rel = v => (v / v0 - 1) * 100, vNow = rel(pts[pts.length - 1].v);
     return { gain: vNow, pts: [[start, 0], ...pts.filter(p => p.t > start).map(p => [p.t, rel(p.v)]), [now, vNow]] };
   };
-  const total = series(exs.map(x => x.ex));
+  const total = curve(exs.map(x => x.ex));
   const plans = db.plans.map(p => ({ name: p.name, list: p.exercises.filter(e => exs.some(x => x.ex === e)) }))
-    .filter(x => x.list.length).map(x => ({ name: x.name, gain: series(x.list).gain })).sort((a, b) => b.gain - a.gain);
+    .filter(x => x.list.length).map(x => ({ name: x.name, gain: curve(x.list).gain })).sort((a, b) => b.gain - a.gain);
   const rows = exs.map(({ p, ex }) => {
     const idle = Math.floor((now - ex.log[ex.log.length - 1].t) / D);
     return { name: ex.name, gain: gainSince(ex, start), href: `#/ex/${p.id}/${ex.id}`,
@@ -486,7 +537,7 @@ function progressPage() {
       ${chart(total.pts, 'Alle Übungen', `<b>${pct(total.gain)}</b> ${text}`, ' %')}
       ${plans.length > 1 ? `<h2>Pläne</h2>${ranking(plans)}` : ''}
       <h2>Übungen</h2>${ranking(rows)}
-      <p class="hint">Jede Übung zählt gleich viel, egal wie schwer. Grundlage ist der Score aus Gewicht und Wiederholungen, bei Körpergewicht zählen die Wiederholungen.</p>
+      <p class="hint">Jede Übung zählt gleich viel, egal wie schwer. Grundlage ist der Score aus Gewicht und Wiederholungen, bei Körpergewicht zählen die Wiederholungen. Ist ein Training eingetragen, zählt dessen bester Satz.</p>
     </main>`;
   app.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { period = b.dataset.p; progressPage(); });
 }
@@ -508,8 +559,9 @@ function ranking(items) {
 // durchschnittliche Score-Veränderung der Übungen, die es davor schon gab. So zählt jede Übung
 // gleich viel, und eine neu angelegte Übung drückt die Kurve nicht nach unten.
 function overall(exs) {
-  const times = perDay(exs.flatMap(e => e.log.map(l => l.t)).sort((a, b) => a - b).map(t => [t])).map(([t]) => t);
-  const at = (e, t) => { let s = 0; for (const l of e.log) if (l.t <= t) s = score(l); return s; };
+  const ser = new Map(exs.map(e => [e, series(e)]));
+  const times = perDay([...ser.values()].flat().sort((a, b) => a[0] - b[0])).map(([t]) => t);
+  const at = (e, t) => { let s = 0; for (const [pt, v] of ser.get(e)) if (pt <= t) s = v; return s; };
   let v = 100, prev = null;
   return times.map(t => {
     if (prev !== null) {
