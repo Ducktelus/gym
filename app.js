@@ -273,16 +273,18 @@ function armed(btn, ask, fire) {
   btn.onclick = () => btn.classList.contains('armed') ? fire() : (btn.classList.add('armed'), btn.textContent = ask);
 }
 
-// Lange auf eine Übung drücken: umbenennen oder löschen.
+// Lange auf eine Übung drücken: Name und Notiz ändern oder löschen.
 function exSheet(plan, ex, done) {
   sheet(`<h3 tabindex="-1" autofocus>${esc(ex.name)}</h3>
-    <form class="add" id="rn"><input name="n" value="${esc(ex.name)}" required aria-label="Name der Übung" enterkeyhint="done"><button class="primary">Umbenennen</button></form>
+    <form id="rn"><label for="xn">Name</label><input id="xn" name="n" value="${esc(ex.name)}" required>
+      <label for="xo">Notiz</label><textarea id="xo" name="no" rows="2" placeholder="z. B. Sitz 4, Lehne 2, enger Griff">${esc(ex.note || '')}</textarea>
+      <button class="primary wide">Speichern</button></form>
     <button class="danger wide" id="xd">Übung löschen</button>`, (d, close) => {
     d.querySelector('#rn').onsubmit = e => {
       e.preventDefault();
       const name = e.target.n.value.trim();
       if (!name) return;
-      ex.name = name; save(); close(); done();
+      ex.name = name; ex.note = e.target.no.value.trim(); save(); close(); done();
     };
     armed(d.querySelector('#xd'), 'Wirklich löschen? Samt Verlauf',
       () => { plan.exercises = plan.exercises.filter(x => x !== ex); save(); close(); done(); });
@@ -303,7 +305,7 @@ function planPage(plan) {
           <span class="val"><span><b>${ex.sets} × ${cell(ex, 'r', ex.reps)}</b> · <b>${cell(ex, 'w', ex.weight ? kg(ex.weight) : 'KG')}</b>${ex.weight ? ' kg' : ''}</span></span>
         </li>`).join('')}
       </ul>
-      ${!exs.length ? '<p class="empty">Noch keine Übungen.</p>' : '<p class="hint">Zahlen antippen zum Hochsetzen<br>Lange drücken: Umbenennen, Löschen · Griff zum Verschieben</p>'}
+      ${!exs.length ? '<p class="empty">Noch keine Übungen.</p>' : '<p class="hint">Zahlen antippen zum Hochsetzen<br>Lange drücken: Name, Notiz, Löschen · Griff zum Verschieben</p>'}
     </main>
     <div class="bar"><a class="btn primary" href="#/ex/${plan.id}/neu">+ Übung</a></div>`;
   flash = {};
