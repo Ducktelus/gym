@@ -4,8 +4,8 @@ const STALL_DAYS = 28; // so lange ohne Änderung = festgefahren (Fortschritts-S
 const D = 864e5;
 let db = load();
 const app = document.getElementById('app');
-// UI-Zustand der Plan-Seite. flash/pop/rise steuern einmalige Animationen beim nächsten Rendern.
-let mode = 'view', selected = new Set(), suppressClick = false, flash = {}, popId = null, rise = false;
+// flash: einmaliges Aufleuchten einer Übung beim nächsten Rendern der Plan-Seite.
+let suppressClick = false, flash = {};
 
 const svg = (d, w = 22) => `<svg viewBox="0 0 24 24" width="${w}" height="${w}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const I = {
@@ -15,7 +15,6 @@ const I = {
   dots: svg('<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>'),
   note: svg('<path d="M5 4h14v11l-5 5H5z"/><path d="M9 9h6M9 13h4"/>', 18),
   x: svg('<path d="M6 6l12 12M18 6L6 18"/>', 16),
-  check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 16),
   grip: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>',
 };
 
@@ -38,9 +37,10 @@ function clean(d) {
         .map(l => ({ t: l.t, sets: int(l.sets, x.sets), reps: int(l.reps, x.reps), weight: wt(l.weight, x.weight), ...(l.auto === true && { auto: true }) }))
         .sort((a, b) => a.t - b.t);
       if (!x.log.length) x.log.push({ t: Date.now(), sets: x.sets, reps: x.reps, weight: x.weight });
-      x.sessions = (Array.isArray(e.sessions) ? e.sessions : []).filter(s => obj(s) && Number.isFinite(s.t) && Array.isArray(s.sets))
-        .map(s => ({ t: s.t, sets: s.sets.filter(obj).map(y => ({ reps: int(y.reps, x.reps), weight: wt(y.weight, x.weight) })) }))
-        .filter(s => s.sets.length).sort((a, b) => a.t - b.t);
+      const sess = s => obj(s) && Number.isFinite(s.t) && Array.isArray(s.sets)
+        ? { t: s.t, sets: s.sets.filter(obj).map(y => ({ reps: int(y.reps, x.reps), weight: wt(y.weight, x.weight) })) } : null;
+      x.sessions = (Array.isArray(e.sessions) ? e.sessions : []).map(sess).filter(s => s?.sets.length).sort((a, b) => a.t - b.t);
+      x.draft = sess(e.draft)?.sets.length ? sess(e.draft) : undefined;
       return x;
     }) })) };
 }
@@ -95,7 +95,6 @@ const depth = h => { const p = h.split('/')[1]; return p === 'ex' ? 2 : p ? 1 : 
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 let lastHash = location.hash, cameFrom = ''; // cameFrom: Seite, von der aus man tiefer gegangen ist (für „Zurück“)
 addEventListener('hashchange', () => {
-  mode = 'view'; selected.clear();
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
   const dir = depth(location.hash) >= depth(lastHash) ? 'forward' : 'back';
   if (depth(location.hash) > depth(lastHash)) cameFrom = lastHash;
@@ -264,70 +263,64 @@ function planSheet(plan) {
       if (!name) return;
       plan.name = name; save(); close(); homePage();
     };
-    const del = d.querySelector('#pd');
-    del.onclick = () => {
-      if (!del.classList.contains('armed')) {
-        del.classList.add('armed');
-        del.textContent = n ? `Wirklich löschen? ${n} Übung${n > 1 ? 'en' : ''} samt Verlauf` : 'Wirklich löschen?';
-        return;
-      }
-      db.plans = db.plans.filter(p => p !== plan); save(); close(); homePage();
+    armed(d.querySelector('#pd'), n ? `Wirklich löschen? ${n} Übung${n > 1 ? 'en' : ''} samt Verlauf` : 'Wirklich löschen?',
+      () => { db.plans = db.plans.filter(p => p !== plan); save(); close(); homePage(); });
+  });
+}
+
+// Löschen braucht zwei Tipps: der erste fragt nach, der zweite löscht.
+function armed(btn, ask, fire) {
+  btn.onclick = () => btn.classList.contains('armed') ? fire() : (btn.classList.add('armed'), btn.textContent = ask);
+}
+
+// Lange auf eine Übung drücken: umbenennen oder löschen.
+function exSheet(plan, ex, done) {
+  sheet(`<h3 tabindex="-1" autofocus>${esc(ex.name)}</h3>
+    <form class="add" id="rn"><input name="n" value="${esc(ex.name)}" required aria-label="Name der Übung" enterkeyhint="done"><button class="primary">Umbenennen</button></form>
+    <button class="danger wide" id="xd">Übung löschen</button>`, (d, close) => {
+    d.querySelector('#rn').onsubmit = e => {
+      e.preventDefault();
+      const name = e.target.n.value.trim();
+      if (!name) return;
+      ex.name = name; save(); close(); done();
     };
+    armed(d.querySelector('#xd'), 'Wirklich löschen? Samt Verlauf',
+      () => { plan.exercises = plan.exercises.filter(x => x !== ex); save(); close(); done(); });
   });
 }
 
 function planPage(plan) {
-  const exs = plan.exercises, sel = mode === 'select';
+  const exs = plan.exercises;
   const cell = (ex, k, v) => `<i class="n${flash[ex.id]?.k === k ? ` bump-${flash[ex.id].dir}` : ''}">${v}</i>`;
   app.innerHTML = `
     <header>${back('#/')}<h1>${esc(plan.name)}</h1></header>
     <main>
       <ul class="list" id="exs">${exs.map(ex => `
-        <li class="ex${selected.has(ex.id) ? ' sel' : ''}${flash[ex.id] ? ` flash-${flash[ex.id].dir}` : ''}" data-id="${ex.id}">
-          ${sel ? `<span class="check${popId === ex.id ? ' pop' : ''}">${I.check}</span>` : `<span class="grip" aria-label="Verschieben">${I.grip}</span>`}
+        <li class="ex${flash[ex.id] ? ` flash-${flash[ex.id].dir}` : ''}" data-id="${ex.id}">
+          <span class="grip" aria-label="Verschieben">${I.grip}</span>
           <span class="name">${esc(ex.name)}</span>
           ${ex.note ? `<button class="icon note" aria-label="Notiz anzeigen">${I.note}</button>` : ''}
           <span class="val"><span><b>${ex.sets} × ${cell(ex, 'r', ex.reps)}</b> · <b>${cell(ex, 'w', ex.weight ? kg(ex.weight) : 'KG')}</b>${ex.weight ? ' kg' : ''}</span></span>
         </li>`).join('')}
       </ul>
-      ${!exs.length ? '<p class="empty">Noch keine Übungen.</p>' : sel ? '' : '<p class="hint">Zahlen antippen zum Hochsetzen<br>Lange drücken zum Auswählen · Griff zum Verschieben</p>'}
+      ${!exs.length ? '<p class="empty">Noch keine Übungen.</p>' : '<p class="hint">Zahlen antippen zum Hochsetzen<br>Lange drücken: Umbenennen, Löschen · Griff zum Verschieben</p>'}
     </main>
-    ${sel ? `<div class="bar${rise ? ' rise' : ''}">
-      <div class="info"><span>${selected.size} von ${exs.length} markiert · <a href="#" id="all">${selected.size === exs.length ? 'keine' : 'alle'}</a></span><button id="done">Fertig</button></div>
-      ${['0,-1|−1 kg', '0,1|+1 kg', '-1,0|−1 Wdh', '1,0|+1 Wdh'].map(s => s.split('|')).map(([d, l]) =>
-        `<button data-d="${d}" ${selected.size ? '' : 'disabled'}>${l}</button>`).join('')}</div>`
-    : `<div class="bar"><a class="btn primary" href="#/ex/${plan.id}/neu">+ Übung</a></div>`}`;
-  flash = {}; popId = null; rise = false;
+    <div class="bar"><a class="btn primary" href="#/ex/${plan.id}/neu">+ Übung</a></div>`;
+  flash = {};
 
   const rerender = () => planPage(plan);
-  app.querySelector('#done')?.addEventListener('click', () => { mode = 'view'; selected.clear(); rerender(); });
   const ul = app.querySelector('#exs');
   ul.querySelectorAll('li').forEach(li => {
     const ex = exs.find(x => x.id === li.dataset.id);
-    longPress(li, () => {
-      if (!sel) rise = true;
-      mode = 'select'; selected.add(ex.id); popId = ex.id; rerender();
-    }, e => sel || e.target.closest('.grip, .note'));
+    longPress(li, () => exSheet(plan, ex, rerender), e => e.target.closest('.grip, .note'));
     li.onclick = e => {
       if (!tapped() || e.target.closest('.grip')) return;
       if (e.target.closest('.note')) return showNote(ex);
-      if (!sel && e.target.closest('.val')) return quickSheet(ex, rerender);
-      if (!sel) return void (location.hash = `#/ex/${plan.id}/${ex.id}`);
-      selected.has(ex.id) ? selected.delete(ex.id) : (selected.add(ex.id), popId = ex.id);
-      rerender();
+      if (e.target.closest('.val')) return quickSheet(ex, rerender);
+      location.hash = `#/ex/${plan.id}/${ex.id}`;
     };
   });
-  if (!sel) dragSort(ul, exs, () => { save(); rerender(); });
-  app.querySelector('#all')?.addEventListener('click', e => {
-    e.preventDefault();
-    selected = selected.size === exs.length ? new Set() : new Set(exs.map(x => x.id));
-    rerender();
-  });
-  app.querySelectorAll('[data-d]').forEach(b => b.onclick = () => {
-    const [dr, dk] = b.dataset.d.split(',').map(Number);
-    for (const ex of exs) if (selected.has(ex.id)) bump(ex, dr, dk);
-    save(); rerender();
-  });
+  dragSort(ul, exs, () => { save(); rerender(); });
 }
 
 // ±1 Wdh (dr) oder ±1 kg (dk); merkt sich die Richtung für das Aufleuchten der Zeile.
@@ -397,25 +390,24 @@ function exPage(plan, ex) {
           <div><label for="w">Gewicht kg</label><input id="w" name="w" inputmode="decimal" pattern="\\d{1,4}([.,]\\d)?" placeholder="leer = KG" value="${v.weight ? kg(v.weight) : ''}"></div>
         </div>
         <label for="no">Notiz</label><textarea id="no" name="no" rows="2" placeholder="z. B. Sitz 4, Lehne 2, enger Griff">${esc(v.note || '')}</textarea>
-        ${isNew ? '' : '<div class="actions"><button type="button" id="del" class="danger">Übung löschen</button></div>'}
       </form>
       ${isNew ? '' : stats(ex)}
     </main>
-    <div class="bar">${isNew ? '' : '<button type="button" id="tr">Training eintragen</button>'}<button class="primary" form="f">Speichern</button></div>`;
-  app.querySelector('#tr')?.addEventListener('click', () => trainingSheet(ex, () => exPage(plan, ex)));
+    <div class="bar">${isNew ? '' : `<button type="button" id="tr">Training ${ex.draft && day(ex.draft.t) === day(Date.now()) ? 'fortsetzen' : 'eintragen'}</button>`}<button class="primary" form="f">Speichern</button></div>`;
+  const redraw = () => exPage(plan, ex);
+  app.querySelector('#tr')?.addEventListener('click', () => trainingSheet(ex, redraw));
   app.querySelectorAll('[data-sdel]').forEach(b => b.onclick = () => {
     const s = ex.sessions[+b.dataset.sdel];
     if (!confirm(`Training vom ${day(s.t)} löschen?`)) return;
     ex.sessions = ex.sessions.filter(x => x !== s);
-    // Hatte das Training das Ziel angehoben, geht das mit weg.
-    const a = ex.log.findIndex((l, i) => i && l.auto && day(l.t) === day(s.t));
-    if (a > 0) {
-      ex.log.splice(a, 1);
-      const last = ex.log[ex.log.length - 1];
-      Object.assign(ex, { sets: last.sets, reps: last.reps, weight: last.weight });
-    }
-    save(); exPage(plan, ex);
+    unraise(ex, s); // hatte das Training das Ziel angehoben, geht das mit weg
+    save(); redraw();
   });
+  // Lange auf einen Eintrag im Verlauf drücken: Werte nachträglich ändern.
+  app.querySelectorAll('.log > li.entry').forEach(li => longPress(li, () => {
+    if (li.dataset.s) trainingSheet(ex, redraw, ex.sessions[+li.dataset.s]);
+    else logSheet(ex, +li.dataset.l, redraw);
+  }, e => e.target.closest('button')));
   app.querySelector('#f').onsubmit = e => {
     e.preventDefault();
     const f = e.target;
@@ -426,10 +418,6 @@ function exPage(plan, ex) {
     if (isNew) plan.exercises.push(target);
     save(); location.hash = ret;
   };
-  app.querySelector('#del')?.addEventListener('click', () => {
-    if (!confirm(`„${ex.name}“ und ihren Verlauf löschen?`)) return;
-    plan.exercises = plan.exercises.filter(x => x !== ex); save(); location.hash = ret;
-  });
   app.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
     const log = ex.log, i = +b.dataset.del, isLast = i === log.length - 1;
     const prev = isLast ? log[i - 1] : null;
@@ -457,14 +445,18 @@ const gainSince = (e, t) => { const a = scoreAt(e, t), s = series(e); return a >
 // (oder dem heutigen Eintrag); pro Tag bleibt ein Training, erneutes Speichern ersetzt es.
 // War der beste Satz besser als das Ziel, übernimmt das Ziel dessen Wdh und Gewicht (Satzanzahl bleibt);
 // ein schwacher Tag senkt das Ziel nie.
-// ponytail: wird ein Tippfehler am selben Tag korrigiert, bleibt ein zu hoch übernommenes Ziel stehen; dann oben von Hand ändern.
-function trainingSheet(ex, done) {
-  const today = (ex.sessions || []).find(s => day(s.t) === day(Date.now()));
-  let rows = today ? today.sets.map(s => ({ ...s })) : Array.from({ length: ex.sets }, () => ({ reps: ex.reps, weight: ex.weight }));
+// Was eingetippt ist, bleibt als Entwurf (ex.draft) gespeichert, auch wenn das Menü zugeht: Satz eintragen, Menü zu, nächster Satz.
+// edit = ein älteres Training aus dem Verlauf ändern (ohne Entwurf).
+function trainingSheet(ex, done, edit) {
+  const now = Date.now();
+  const today = edit || ex.sessions.find(s => day(s.t) === day(now));
+  const draft = !edit && ex.draft && day(ex.draft.t) === day(now) ? ex.draft : null;
+  let rows = (draft || today)?.sets.map(s => ({ ...s })) || Array.from({ length: ex.sets }, () => ({ reps: ex.reps, weight: ex.weight }));
   sheet(`<h3 tabindex="-1" autofocus>${esc(ex.name)}</h3>
-    <p class="quick-now">Ziel ${ex.sets} × ${ex.reps} · ${wt(ex.weight)}</p>
+    <p class="quick-now">${edit ? `Training vom ${day(edit.t)}` : `Ziel ${ex.sets} × ${ex.reps} · ${wt(ex.weight)}`}</p>
     <form id="tf"><div id="rows"></div>
-      <button type="button" class="wide" id="more">+ Satz</button><button class="primary wide">Training speichern</button></form>`, (d, close) => {
+      <button type="button" class="wide" id="more">+ Satz</button><button class="primary wide">${edit ? 'Änderung speichern' : 'Training speichern'}</button></form>`, (d, close) => {
+    d.addEventListener('close', done);
     const box = d.querySelector('#rows');
     const read = () => rows = rows.map((r, i) => ({
       reps: Math.max(1, Math.round(num(box.querySelector(`[name=r${i}]`).value)) || r.reps),
@@ -473,20 +465,54 @@ function trainingSheet(ex, done) {
       <input name="r${i}" type="number" inputmode="numeric" min="1" step="1" required value="${r.reps}" aria-label="Wiederholungen Satz ${i + 1}"><i>Wdh</i>
       <input name="w${i}" inputmode="decimal" pattern="\\d{1,4}([.,]\\d)?" placeholder="KG" value="${r.weight ? kg(r.weight) : ''}" aria-label="Gewicht Satz ${i + 1} in kg"><i>kg</i>
       ${rows.length > 1 ? `<button type="button" class="icon" data-rm="${i}" aria-label="Satz ${i + 1} entfernen">${I.x}</button>` : '<span></span>'}</div>`).join('');
+    const keep = () => { if (!edit) { read(); ex.draft = { t: Date.now(), sets: rows }; save(); } };
     draw();
-    d.querySelector('#more').onclick = () => { read(); rows.push({ ...rows[rows.length - 1] }); draw(); };
-    box.onclick = e => { const b = e.target.closest('[data-rm]'); if (b) { read(); rows.splice(+b.dataset.rm, 1); draw(); } };
+    box.oninput = keep;
+    d.querySelector('#more').onclick = () => { read(); rows.push({ ...rows[rows.length - 1] }); draw(); keep(); };
+    box.onclick = e => { const b = e.target.closest('[data-rm]'); if (b) { read(); rows.splice(+b.dataset.rm, 1); draw(); keep(); } };
     d.querySelector('#tf').onsubmit = e => {
       e.preventDefault(); read();
-      ex.sessions = (ex.sessions || []).filter(s => s !== today).concat({ t: Date.now(), sets: rows });
+      const s = { t: edit ? edit.t : Date.now(), sets: rows };
+      ex.sessions = ex.sessions.filter(x => x !== today).concat(s).sort((a, b) => a.t - b.t);
+      if (!edit) delete ex.draft;
+      unraise(ex, today || s);
       const best = rows.reduce((a, b) => rm(b.weight, b.reps) > rm(a.weight, a.reps) ? b : a);
-      if (rm(best.weight, best.reps) > score(ex)) {
-        setVals(ex, ex.sets, best.reps, best.weight);
+      // Nur wenn das Ziel seit diesem Training nicht von Hand geändert wurde.
+      if (rm(best.weight, best.reps) > score(ex) && ex.log[ex.log.length - 1].t <= s.t) {
+        setVals(ex, ex.sets, best.reps, best.weight, s.t);
         ex.log[ex.log.length - 1].auto = true; // vom Training übernommen: im Verlauf steht nur das Training
       }
-      save(); close(); done();
+      save(); close();
     };
   });
+}
+
+// Nimmt ein vom Training s angehobenes Ziel zurück (nur wenn es noch der aktuelle Stand ist).
+function unraise(ex, s) {
+  const log = ex.log, last = log[log.length - 1];
+  if (log.length < 2 || !last.auto || day(last.t) !== day(s.t)) return;
+  log.pop();
+  const p = log[log.length - 1];
+  Object.assign(ex, { sets: p.sets, reps: p.reps, weight: p.weight });
+}
+
+// Zielwerte eines Verlaufseintrags ändern. Beim neuesten Eintrag ändert sich damit auch das aktuelle Ziel.
+function logSheet(ex, i, done) {
+  const e = ex.log[i];
+  sheet(`<h3 tabindex="-1" autofocus>${esc(ex.name)}</h3>
+    <p class="quick-now">${i ? 'Ziel' : 'Start'} vom ${day(e.t)}</p>
+    <form id="lf"><div class="grid">
+      <div><label for="ls">Sätze</label><input id="ls" name="s" type="number" inputmode="numeric" min="1" step="1" required value="${e.sets}"></div>
+      <div><label for="lr">Wdh</label><input id="lr" name="r" type="number" inputmode="numeric" min="1" step="1" required value="${e.reps}"></div>
+      <div><label for="lw">Gewicht kg</label><input id="lw" name="w" inputmode="decimal" pattern="\\d{1,4}([.,]\\d)?" placeholder="leer = KG" value="${e.weight ? kg(e.weight) : ''}"></div>
+    </div><button class="primary wide">Änderung speichern</button></form>`, (d, close) =>
+    d.querySelector('#lf').onsubmit = ev => {
+      ev.preventDefault();
+      const f = ev.target;
+      Object.assign(e, { sets: num(f.s.value), reps: num(f.r.value), weight: r1(num(f.w.value)) || 0 });
+      if (i === ex.log.length - 1) Object.assign(ex, { sets: e.sets, reps: e.reps, weight: e.weight });
+      save(); close(); done();
+    });
 }
 
 // Verlauf: Zieländerungen und eingetragene Trainings, neueste oben. Trainings mit einer Zeile pro Satz,
@@ -513,14 +539,15 @@ function stats(ex) {
       body = `<p class="chg">${p ? [change(p, e, 'weight', '', wt), change(p, e, 'reps', 'Wdh '), change(p, e, 'sets', 'Sätze ')].filter(Boolean).join(' · ')
         : `${e.sets} × ${e.reps} · ${wt(e.weight)}`}</p>`;
     }
-    return `<li class="entry"><div class="eh"><time>${day(x.t)}</time><span class="kind">${x.kind}</span>
+    return `<li class="entry" ${x.s ? `data-s="${x.i}"` : `data-l="${x.i}"`}><div class="eh"><time>${day(x.t)}</time><span class="kind">${x.kind}</span>
       <span class="sc">Score ${kg(r1(x.sc))}</span>${delta}${del}</div>${body}</li>`;
   }).join('');
   const g = gainSince(ex, Date.now() - 30 * D);
   const pts = series(ex);
   return `<h2>Verlauf</h2>
     ${pts.length > 1 ? chart(pts, ex.weight ? 'Score' : 'Wiederholungen', g === null ? '' : `Letzte 30 Tage <b>${pct(g)}</b>`) : ''}
-    <ul class="log">${items}</ul>`;
+    <ul class="log">${items}</ul>
+    <p class="hint">Lange drücken: Eintrag bearbeiten</p>`;
 }
 
 // Zeiträume gleitend. Jahr erst, wenn Daten älter als 30 Tage sind, Gesamt erst ab einem Jahr.
