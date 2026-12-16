@@ -413,7 +413,7 @@ function exPage(plan, ex) {
   app.querySelector('#f').onsubmit = e => {
     e.preventDefault();
     const f = e.target;
-    const target = ex || { id: uid(), log: [] };
+    const target = ex || { id: uid(), log: [], sessions: [] };
     target.name = f.n.value.trim();
     target.note = f.no.value.trim();
     setVals(target, num(f.s.value), num(f.r.value), r1(num(f.w.value)));
