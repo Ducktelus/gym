@@ -34,11 +34,11 @@ function clean(d) {
       const x = { ...e, id: str(e.id, id()), name: str(e.name, 'Übung'), note: typeof e.note === 'string' ? e.note : '',
         sets: int(e.sets, 3), reps: int(e.reps, 10), weight: wt(e.weight, 0) };
       x.log = (Array.isArray(e.log) ? e.log : []).filter(l => obj(l) && Number.isFinite(l.t))
-        .map(l => ({ t: l.t, sets: int(l.sets, x.sets), reps: int(l.reps, x.reps), weight: wt(l.weight, x.weight), ...(l.auto === true && { auto: true }) }))
+        .map(l => ({ t: l.t, sets: int(l.sets, x.sets), reps: int(l.reps, x.reps), weight: wt(l.weight, x.weight) }))
         .sort((a, b) => a.t - b.t);
       if (!x.log.length) x.log.push({ t: Date.now(), sets: x.sets, reps: x.reps, weight: x.weight });
       const sess = s => obj(s) && Number.isFinite(s.t) && Array.isArray(s.sets)
-        ? { t: s.t, sets: s.sets.filter(obj).map(y => ({ reps: int(y.reps, x.reps), weight: wt(y.weight, x.weight) })) } : null;
+        ? { t: s.t, sets: s.sets.filter(obj).map(y => ({ reps: int(y.reps, x.reps), weight: wt(y.weight, x.weight) })), note: typeof s.note === 'string' ? s.note : '' } : null;
       x.sessions = (Array.isArray(e.sessions) ? e.sessions : []).map(sess).filter(s => s?.sets.length).sort((a, b) => a.t - b.t);
       x.draft = sess(e.draft)?.sets.length ? sess(e.draft) : undefined;
       return x;
@@ -402,7 +402,6 @@ function exPage(plan, ex) {
     const s = ex.sessions[+b.dataset.sdel];
     if (!confirm(`Training vom ${day(s.t)} löschen?`)) return;
     ex.sessions = ex.sessions.filter(x => x !== s);
-    unraise(ex, s); // hatte das Training das Ziel angehoben, geht das mit weg
     save(); redraw();
   });
   // Lange auf einen Eintrag im Verlauf drücken: Werte nachträglich ändern.
@@ -445,8 +444,7 @@ const gainSince = (e, t) => { const a = scoreAt(e, t), s = series(e); return a >
 
 // Optional: was im Training wirklich geschafft wurde, pro Satz. Vorausgefüllt mit den Zielwerten
 // (oder dem heutigen Eintrag); pro Tag bleibt ein Training, erneutes Speichern ersetzt es.
-// War der beste Satz besser als das Ziel, übernimmt das Ziel dessen Wdh und Gewicht (Satzanzahl bleibt);
-// ein schwacher Tag senkt das Ziel nie.
+// Ein Training ändert die Zielwerte nie: ein einzelner guter Satz heißt noch nicht, dass das Ziel geschafft ist.
 // Was eingetippt ist, bleibt als Entwurf (ex.draft) gespeichert, auch wenn das Menü zugeht: Satz eintragen, Menü zu, nächster Satz.
 // edit = ein älteres Training aus dem Verlauf ändern (ohne Entwurf).
 function trainingSheet(ex, done, edit) {
@@ -457,9 +455,11 @@ function trainingSheet(ex, done, edit) {
   sheet(`<h3 tabindex="-1" autofocus>${esc(ex.name)}</h3>
     <p class="quick-now">${edit ? `Training vom ${day(edit.t)}` : `Ziel ${ex.sets} × ${ex.reps} · ${wt(ex.weight)}`}</p>
     <form id="tf"><div id="rows"></div>
-      <button type="button" class="wide" id="more">+ Satz</button><button class="primary wide">${edit ? 'Änderung speichern' : 'Training speichern'}</button></form>`, (d, close) => {
+      <button type="button" class="wide" id="more">+ Satz</button>
+      <label for="tn">Notiz zum Training</label><textarea id="tn" rows="2" placeholder="z. B. letzter Satz mit Hilfe">${esc((draft || today)?.note || '')}</textarea>
+      <button class="primary wide">${edit ? 'Änderung speichern' : 'Training speichern'}</button></form>`, (d, close) => {
     d.addEventListener('close', done);
-    const box = d.querySelector('#rows');
+    const box = d.querySelector('#rows'), note = d.querySelector('#tn');
     const read = () => rows = rows.map((r, i) => ({
       reps: Math.max(1, Math.round(num(box.querySelector(`[name=r${i}]`).value)) || r.reps),
       weight: Math.max(0, r1(num(box.querySelector(`[name=w${i}]`).value)) || 0) }));
@@ -467,35 +467,19 @@ function trainingSheet(ex, done, edit) {
       <input name="r${i}" type="number" inputmode="numeric" min="1" step="1" required value="${r.reps}" aria-label="Wiederholungen Satz ${i + 1}"><i>Wdh</i>
       <input name="w${i}" inputmode="decimal" pattern="\\d{1,4}([.,]\\d)?" placeholder="KG" value="${r.weight ? kg(r.weight) : ''}" aria-label="Gewicht Satz ${i + 1} in kg"><i>kg</i>
       ${rows.length > 1 ? `<button type="button" class="icon" data-rm="${i}" aria-label="Satz ${i + 1} entfernen">${I.x}</button>` : '<span></span>'}</div>`).join('');
-    const keep = () => { if (!edit) { read(); ex.draft = { t: Date.now(), sets: rows }; save(); } };
+    const keep = () => { if (!edit) { read(); ex.draft = { t: Date.now(), sets: rows, note: note.value.trim() }; save(); } };
     draw();
-    box.oninput = keep;
+    box.oninput = note.oninput = keep;
     d.querySelector('#more').onclick = () => { read(); rows.push({ ...rows[rows.length - 1] }); draw(); keep(); };
     box.onclick = e => { const b = e.target.closest('[data-rm]'); if (b) { read(); rows.splice(+b.dataset.rm, 1); draw(); keep(); } };
     d.querySelector('#tf').onsubmit = e => {
       e.preventDefault(); read();
-      const s = { t: edit ? edit.t : Date.now(), sets: rows };
+      const s = { t: edit ? edit.t : Date.now(), sets: rows, note: note.value.trim() };
       ex.sessions = ex.sessions.filter(x => x !== today).concat(s).sort((a, b) => a.t - b.t);
       if (!edit) delete ex.draft;
-      unraise(ex, today || s);
-      const best = rows.reduce((a, b) => rm(b.weight, b.reps) > rm(a.weight, a.reps) ? b : a);
-      // Nur wenn das Ziel seit diesem Training nicht von Hand geändert wurde.
-      if (rm(best.weight, best.reps) > score(ex) && ex.log[ex.log.length - 1].t <= s.t) {
-        setVals(ex, ex.sets, best.reps, best.weight, s.t);
-        ex.log[ex.log.length - 1].auto = true; // vom Training übernommen: im Verlauf steht nur das Training
-      }
       save(); close();
     };
   });
-}
-
-// Nimmt ein vom Training s angehobenes Ziel zurück (nur wenn es noch der aktuelle Stand ist).
-function unraise(ex, s) {
-  const log = ex.log, last = log[log.length - 1];
-  if (log.length < 2 || !last.auto || day(last.t) !== day(s.t)) return;
-  log.pop();
-  const p = log[log.length - 1];
-  Object.assign(ex, { sets: p.sets, reps: p.reps, weight: p.weight });
 }
 
 // Zielwerte eines Verlaufseintrags ändern. Beim neuesten Eintrag ändert sich damit auch das aktuelle Ziel.
@@ -523,7 +507,7 @@ function stats(ex) {
   const log = ex.log;
   const change = (a, b, key, label, f = kg) => a[key] === b[key] ? '' :
     `<span class="${b[key] > a[key] ? 'up' : 'down'}">${label}${f(a[key])} → ${f(b[key])}</span>`;
-  const entries = [...log.map((e, i) => ({ t: e.t, sc: score(e), kind: i ? 'Ziel' : 'Start', i, e })).filter(x => !x.e.auto),
+  const entries = [...log.map((e, i) => ({ t: e.t, sc: score(e), kind: i ? 'Ziel' : 'Start', i, e })),
     ...(ex.sessions || []).map((s, i) => ({ t: s.t, sc: sessScore(s), kind: 'Training', i, s }))].sort((a, b) => a.t - b.t);
   entries.forEach((x, k) => x.d = k ? (x.sc / entries[k - 1].sc - 1) * 100 : null);
   const items = entries.reverse().map(x => {
@@ -535,7 +519,7 @@ function stats(ex) {
     if (x.s) {
       const rms = x.s.sets.map(y => rm(y.weight, y.reps)), best = rms.indexOf(Math.max(...rms)), mark = rms.some(r => r !== rms[0]);
       body = `<ol class="sets">${x.s.sets.map((y, j) => `<li${mark && j === best ? ' class="best"' : ''}><span>Satz ${j + 1}</span>
-        <span><b>${y.reps}</b> Wdh</span><span>${y.weight ? `<b>${kg(y.weight)}</b> kg` : '<b>KG</b>'}</span>${mark && j === best ? '<em>bester Satz</em>' : ''}</li>`).join('')}</ol>`;
+        <span><b>${y.reps}</b> Wdh</span><span>${y.weight ? `<b>${kg(y.weight)}</b> kg` : '<b>KG</b>'}</span>${mark && j === best ? '<em>bester Satz</em>' : ''}</li>`).join('')}</ol>${x.s.note ? `<p class="tnote">${esc(x.s.note)}</p>` : ''}`;
     } else {
       const p = log[x.i - 1], e = x.e;
       body = `<p class="chg">${p ? [change(p, e, 'weight', '', wt), change(p, e, 'reps', 'Wdh '), change(p, e, 'sets', 'Sätze ')].filter(Boolean).join(' · ')
