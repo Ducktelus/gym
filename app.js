@@ -63,7 +63,8 @@ const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 // und „Wdh hoch, dann Gewicht hoch und Wdh zurück“ zählt trotzdem als Fortschritt.
 // Bei 0 kg (Körpergewicht, z. B. Klimmzüge) zählen die Wiederholungen.
 // ponytail: wechselt eine Übung von 0 kg auf Zusatzgewicht, springt der Score; Körpergewicht als Einstellung, falls das vorkommt.
-// Zielwerte: alle Sätze gleich, also Score eines Satzes. Training: Durchschnitt über so viele Sätze, wie das Ziel
+// Die Werte der Übung sind der aktuelle Stand (kein Ziel in der Zukunft): Hochsetzen = in allen Sätzen besser geworden.
+// Stand: alle Sätze gleich, also Score eines Satzes. Training: Durchschnitt über so viele Sätze, wie der Stand
 // damals hatte. Weitere Sätze (z. B. ein Dropsatz am Ende) zählen nicht, fehlende zählen als 0.
 const rm = (w, r) => w > 0 ? w * (1 + r / 30) : r;
 const score = e => rm(e.weight, e.reps);
@@ -99,6 +100,7 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)');
 let lastHash = location.hash, cameFrom = ''; // cameFrom: Seite, von der aus man tiefer gegangen ist (für „Zurück“)
 addEventListener('hashchange', () => {
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
+  fullLog = '';
   const dir = depth(location.hash) >= depth(lastHash) ? 'forward' : 'back';
   if (depth(location.hash) > depth(lastHash)) cameFrom = lastHash;
   lastHash = location.hash;
@@ -176,7 +178,7 @@ const dayList = p => WEEK.filter(n => p.days?.includes(n)).map(n => DAYS[n]).joi
 // 3. Gibt es keine solchen, der Plan mit dem nächsten Trainingstag.
 const usable = () => db.plans.filter(p => p.exercises.length && !p.skip);
 // Reihenfolge: db.next zeigt auf den Plan, der dran ist. Erst wenn genau der geöffnet wird
-// (geöffnet = trainiert, man öffnet ihn im Gym, um die Ziele abzulesen), rückt sie eins weiter.
+// (geöffnet = trainiert, man öffnet ihn im Gym, um die Werte abzulesen), rückt sie eins weiter.
 function rotation() {
   const ok = usable(), rot = ok.filter(p => !p.days.length);
   if (!(rot.length > 1 || (rot.length && ok.length > 1))) return { rot: [], cur: null };
@@ -198,6 +200,12 @@ function upNext() {
   }
   return { plans: [] };
 }
+
+// Bedienhinweise unter den Listen nur in den ersten drei Wochen, danach kennt man sie (nachlesen: Einstellungen).
+const hint = html => {
+  const first = Math.min(...db.plans.flatMap(p => p.exercises.map(e => e.log[0]?.t ?? Infinity)));
+  return first < Date.now() - 21 * D ? '' : `<p class="hint">${html}</p>`;
+};
 
 function homePage() {
   const any = db.plans.some(p => p.exercises.length);
@@ -223,7 +231,7 @@ function homePage() {
           <span class="name">${esc(p.name)}<small>${sub(p)}</small></span>
           ${up.plans.includes(p) ? `<b class="tag">${up.tag}</b>` : `<span class="chev">${I.next}</span>`}</li>`).join('')}
       </ul>
-      ${db.plans.length ? '<p class="hint">Lange drücken: Tage, Umbenennen, Löschen<br>Am Griff ziehen: Reihenfolge</p>' : '<p class="empty">Noch kein Plan. Leg unten einen an.</p>'}
+      ${db.plans.length ? hint('Lange drücken: Tage, Umbenennen, Löschen<br>Am Griff ziehen: Reihenfolge') : '<p class="empty">Noch kein Plan. Leg unten einen an.</p>'}
     </main>
     <div class="bar"><button id="add">+ Plan</button></div>`;
   app.querySelectorAll('#plans li').forEach(li => {
@@ -266,12 +274,17 @@ function homePage() {
 
 // Neuigkeiten, neueste zuerst. Neues Update = neuer Eintrag oben mit der nächsten Nummer; er erscheint dann einmal beim Öffnen.
 const NEWS = [
+  { n: 3, title: 'Aufgeräumt', date: '30.12.26', items: [
+    ['Stand statt Ziel', 'Die Werte einer Übung heißen jetzt „Stand“, denn sie zeigen, was du aktuell schaffst.'],
+    ['Kürzerer Verlauf', 'Du siehst die letzten fünf Einträge, der Rest kommt mit „Ältere anzeigen“. Die Lupe durchsucht weiterhin alles.'],
+    ['Weniger Hinweise', 'Die Bedienhinweise unter den Listen verschwinden nach drei Wochen. Nachlesen kannst du sie in den Einstellungen.'],
+  ] },
   { n: 2, title: 'Menüs wegziehen', date: '30.12.26', items: [
     ['Runterziehen', 'Menüs von unten schließt du jetzt auch, indem du sie am Strich nach unten ziehst.'],
     ['Was ist neu', 'Nach einem Update siehst du hier einmal, was sich geändert hat. Nachlesen kannst du es im Menü ⋮.'],
   ] },
   { n: 1, title: 'Score, Suche und Farben', date: '30.12.26', items: [
-    ['Neuer Score', 'Im Training zählt jetzt der Durchschnitt deiner Sätze, höchstens so viele wie im Ziel. Ein Dropsatz am Ende zählt nicht mit.'],
+    ['Neuer Score', 'Im Training zählt jetzt der Durchschnitt deiner Sätze, höchstens so viele, wie bei der Übung eingestellt sind. Ein Dropsatz am Ende zählt nicht mit.'],
     ['Nicht werten', 'Kurzes Training oder Maximalversuch? Mit dem Schalter bleibt es im Verlauf, zählt aber nicht für den Fortschritt.'],
     ['Lupe im Verlauf', 'Such nach Notiz oder Datum, zum Beispiel „Oktober“.'],
     ['Akzentfarbe', 'Wähl deine Farbe im Menü ⋮ unter „Einstellungen“.'],
@@ -312,7 +325,11 @@ function settingsSheet() {
   sheet(`<h3 tabindex="-1" autofocus>Einstellungen</h3>
     <p class="sheet-label" id="al">Akzentfarbe</p>
     <div class="swatches" role="group" aria-labelledby="al">${ACCENTS.map(([n, c]) => `<button type="button" data-c="${c}"><i style="background:${c}"></i>${n}</button>`).join('')}
-      <label class="own"><input type="color" value="${cur()}"><i></i>Eigene</label></div>`, d => {
+      <label class="own"><input type="color" value="${cur()}"><i></i>Eigene</label></div>
+    <p class="sheet-label">Bedienung</p>
+    <ul class="news"><li><b>Lange drücken</b>Plan, Übung oder Eintrag im Verlauf bearbeiten</li>
+      <li><b>Zahlen antippen</b>Wiederholungen oder Gewicht schnell hochsetzen</li>
+      <li><b>Am Griff ziehen</b>Reihenfolge ändern</li></ul>`, d => {
     const input = d.querySelector('.own input');
     const show = () => {
       d.querySelectorAll('[data-c]').forEach(b => b.setAttribute('aria-pressed', b.dataset.c === cur()));
@@ -391,7 +408,7 @@ function planPage(plan) {
           <span class="val"><span><b>${ex.sets} × ${cell(ex, 'r', ex.reps)}</b> · <b>${cell(ex, 'w', ex.weight ? kg(ex.weight) : 'KG')}</b>${ex.weight ? ' kg' : ''}</span></span>
         </li>`).join('')}
       </ul>
-      ${!exs.length ? '<p class="empty">Noch keine Übungen.</p>' : '<p class="hint">Zahlen antippen zum Hochsetzen<br>Lange drücken: Name, Notiz, Löschen · Griff zum Verschieben</p>'}
+      ${!exs.length ? '<p class="empty">Noch keine Übungen.</p>' : hint('Zahlen antippen zum Hochsetzen<br>Lange drücken: Name, Notiz, Löschen · Griff zum Verschieben')}
     </main>
     <div class="bar"><a class="btn primary" href="#/ex/${plan.id}/neu">+ Übung</a></div>`;
   flash = {};
@@ -418,7 +435,7 @@ function bump(ex, dr, dk) {
   if ((dr ? ex.reps : ex.weight) !== before) flash[ex.id] = { k: dr ? 'r' : 'w', dir: dr + dk > 0 ? 'up' : 'down' };
 }
 
-// Zahlen einer Übung antippen: Ziel geschafft, ein Tipp setzt es hoch. Das Menü schließt sofort, die Zeile leuchtet auf.
+// Zahlen einer Übung antippen: Werte übertroffen, ein Tipp setzt es hoch. Das Menü schließt sofort, die Zeile leuchtet auf.
 function quickSheet(ex, done) {
   sheet(`<h3 tabindex="-1" autofocus>${esc(ex.name)}</h3>
     <p class="quick-now">${ex.sets} × ${ex.reps} · ${wt(ex.weight)}</p>
@@ -492,15 +509,18 @@ function exPage(plan, ex) {
   });
   // Lupe: Verlauf nach Notiz und Datum filtern („26.12“ oder „Dezember“), alle Wörter müssen vorkommen. Nochmal antippen schließt die Suche und zeigt wieder alles.
   const hs = app.querySelector('#hs'), hq = app.querySelector('#hq');
+  const more = app.querySelector('#older');
   const filter = () => {
     const words = hq.value.toLowerCase().split(/[\s,]+/).filter(Boolean), lis = [...app.querySelectorAll('.log > li.entry')];
-    lis.forEach(li => {
+    lis.forEach((li, i) => {
+      if (!words.length) { li.hidden = i >= LOG_SHORT && fullLog !== ex.id; return; }
       const e = li.dataset.s ? ex.sessions[+li.dataset.s] : ex.log[+li.dataset.l];
       const dt = new Date(e.t), short = day(e.t); // 05.01.27, 5.1.27, 5.1.2027, Dienstag, 5. Januar 2027
       const text = [short, short.replace(/\b0/g, ''), dt.toLocaleDateString('de-DE'), dt.toLocaleDateString('de-DE', { dateStyle: 'full' }), e.note || ''].join('\n').toLowerCase();
       li.hidden = !words.every(w => text.includes(w));
     });
     app.querySelector('#hn').hidden = lis.some(li => !li.hidden);
+    more.hidden = words.length > 0 || fullLog === ex.id || lis.length <= LOG_SHORT;
   };
   if (hs) hs.onclick = () => {
     hq.hidden = !hq.hidden;
@@ -510,7 +530,11 @@ function exPage(plan, ex) {
     filter();
     if (!hq.hidden) { hq.focus({ preventScroll: true }); hs.parentElement.scrollIntoView(); }
   };
-  if (hq) hq.oninput = filter;
+  if (hq) {
+    hq.oninput = filter;
+    more.onclick = () => { fullLog = ex.id; filter(); };
+    filter();
+  }
   // Lange auf einen Eintrag im Verlauf drücken: Werte nachträglich ändern.
   app.querySelectorAll('.log > li.entry').forEach(li => longPress(li, () => {
     if (li.dataset.s) trainingSheet(ex, redraw, ex.sessions[+li.dataset.s]);
@@ -541,7 +565,7 @@ function exPage(plan, ex) {
 // Ein Punkt pro Tag (der letzte Stand), sonst gibt es senkrechte Sprünge bei mehreren Änderungen am selben Tag.
 const perDay = pts => [...new Map(pts.map(p => [day(p[0]), p])).values()];
 const pct = g => signed(Math.abs(g) < 10 ? r1(g) : Math.round(g), ' %');
-// Score-Verlauf einer Übung, ein Punkt pro Tag: die Zielwerte, an Tagen mit eingetragenem Training dessen echte Sätze.
+// Score-Verlauf einer Übung, ein Punkt pro Tag: der Stand, an Tagen mit eingetragenem Training dessen echte Sätze.
 const dayStart = t => new Date(t).setHours(0, 0, 0, 0);
 const series = ex => perDay([...ex.log.map(l => [l.t, score(l), 0]), ...(ex.sessions || []).filter(s => !s.skip).map(s => [s.t, sessScore(ex, s), 1])]
   .sort((a, b) => dayStart(a[0]) - dayStart(b[0]) || a[2] - b[2] || a[0] - b[0])).map(([t, v]) => [t, v]);
@@ -549,9 +573,9 @@ const series = ex => perDay([...ex.log.map(l => [l.t, score(l), 0]), ...(ex.sess
 const scoreAt = (e, t) => { const s = series(e); let v = s[0][1]; for (const [pt, pv] of s) { if (pt > t) break; v = pv; } return v; };
 const gainSince = (e, t) => { const a = scoreAt(e, t), s = series(e); return a > 0 ? (s[s.length - 1][1] / a - 1) * 100 : null; };
 
-// Optional: was im Training wirklich geschafft wurde, pro Satz. Vorausgefüllt mit den Zielwerten
+// Optional: was im Training wirklich geschafft wurde, pro Satz. Vorausgefüllt mit dem aktuellen Stand
 // (oder dem heutigen Eintrag); pro Tag bleibt ein Training, erneutes Speichern ersetzt es.
-// Ein Training ändert die Zielwerte nie: ein einzelner guter Satz heißt noch nicht, dass das Ziel geschafft ist.
+// Ein Training ändert den Stand nie: ein einzelner guter Satz heißt noch nicht, dass alle Sätze besser sind.
 // Was eingetippt ist, bleibt als Entwurf (ex.draft) gespeichert, auch wenn das Menü zugeht: Satz eintragen, Menü zu, nächster Satz.
 // skip = steht im Verlauf, zählt aber nirgends mit (kurzes Training, Maximalversuch).
 // edit = ein älteres Training aus dem Verlauf ändern (ohne Entwurf).
@@ -561,7 +585,7 @@ function trainingSheet(ex, done, edit) {
   const draft = !edit && ex.draft && day(ex.draft.t) === day(now) ? ex.draft : null;
   let rows = (draft || today)?.sets.map(s => ({ ...s })) || Array.from({ length: ex.sets }, () => ({ reps: ex.reps, weight: ex.weight }));
   sheet(`<h3 tabindex="-1" autofocus>${esc(ex.name)}</h3>
-    <p class="quick-now">${edit ? `Training vom ${day(edit.t)}` : `Ziel ${ex.sets} × ${ex.reps} · ${wt(ex.weight)}`}</p>
+    <p class="quick-now">${edit ? `Training vom ${day(edit.t)}` : `Stand ${ex.sets} × ${ex.reps} · ${wt(ex.weight)}`}</p>
     <form id="tf"><div id="rows"></div>
       <button type="button" class="wide" id="more">+ Satz</button>
       <label for="tn">Notiz zum Training</label><textarea id="tn" rows="2" placeholder="z. B. Maximalgewicht getestet">${esc((draft || today)?.note || '')}</textarea>
@@ -592,11 +616,11 @@ function trainingSheet(ex, done, edit) {
   });
 }
 
-// Zielwerte eines Verlaufseintrags ändern. Beim neuesten Eintrag ändert sich damit auch das aktuelle Ziel.
+// Werte eines Stand-Eintrags im Verlauf ändern. Beim neuesten Eintrag ändert sich damit auch der aktuelle Stand.
 function logSheet(ex, i, done) {
   const e = ex.log[i];
   sheet(`<h3 tabindex="-1" autofocus>${esc(ex.name)}</h3>
-    <p class="quick-now">${i ? 'Ziel' : 'Start'} vom ${day(e.t)}</p>
+    <p class="quick-now">${i ? 'Stand' : 'Start'} vom ${day(e.t)}</p>
     <form id="lf"><div class="grid">
       <div><label for="ls">Sätze</label><input id="ls" name="s" type="number" inputmode="numeric" min="1" step="1" required value="${e.sets}"></div>
       <div><label for="lr">Wdh</label><input id="lr" name="r" type="number" inputmode="numeric" min="1" step="1" required value="${e.reps}"></div>
@@ -611,13 +635,15 @@ function logSheet(ex, i, done) {
     });
 }
 
-// Verlauf: Zieländerungen und eingetragene Trainings, neueste oben. Trainings mit einer Zeile pro Satz,
+// Verlauf: Änderungen am Stand und eingetragene Trainings, neueste oben. Trainings mit einer Zeile pro Satz,
 // jeder Eintrag mit seinem Score und der Veränderung zum Eintrag davor.
+const LOG_SHORT = 5; // so viele Einträge zeigt der Verlauf, bis man „Ältere anzeigen“ antippt
+let fullLog = ''; // Übung, deren Verlauf gerade ganz offen ist
 function stats(ex) {
   const log = ex.log;
   const change = (a, b, key, label, f = kg) => a[key] === b[key] ? '' :
     `<span class="${b[key] > a[key] ? 'up' : 'down'}">${label}${f(a[key])} → ${f(b[key])}</span>`;
-  const entries = [...log.map((e, i) => ({ t: e.t, sc: score(e), kind: i ? 'Ziel' : 'Start', i, e })),
+  const entries = [...log.map((e, i) => ({ t: e.t, sc: score(e), kind: i ? 'Stand' : 'Start', i, e })),
     ...(ex.sessions || []).map((s, i) => ({ t: s.t, sc: s.skip ? null : sessScore(ex, s), kind: 'Training', i, s }))].sort((a, b) => a.t - b.t);
   let last = null; // letzter gewerteter Eintrag
   for (const x of entries) { x.d = last && x.sc !== null ? (x.sc / last.sc - 1) * 100 : null; if (x.sc !== null) last = x; }
@@ -645,8 +671,9 @@ function stats(ex) {
     <input id="hq" type="search" placeholder="Notiz oder Datum" aria-label="Verlauf durchsuchen" enterkeyhint="search" autocomplete="off" hidden>
     ${pts.length > 1 ? chart(pts, ex.weight ? 'Score' : 'Wiederholungen', g === null ? '' : `Letzte 30 Tage <b>${pct(g)}</b>`) : ''}
     <ul class="log">${items}</ul>
+    <button class="wide" id="older" hidden>Ältere anzeigen (${entries.length - LOG_SHORT})</button>
     <p class="empty" id="hn" hidden>Nichts gefunden.</p>
-    <p class="hint">Lange drücken: Eintrag bearbeiten</p>`;
+    ${hint('Lange drücken: Eintrag bearbeiten')}`;
 }
 
 // Zeiträume gleitend. Jahr erst, wenn Daten älter als 30 Tage sind, Gesamt erst ab einem Jahr.
@@ -688,7 +715,7 @@ function progressPage() {
       ${chart(total.pts, 'Alle Übungen', `<b>${pct(total.gain)}</b> ${text}`, ' %')}
       ${plans.length > 1 ? `<h2>Pläne</h2>${ranking(plans)}` : ''}
       <h2>Übungen</h2>${ranking(rows)}
-      <p class="hint">Jede Übung zählt gleich viel, egal wie schwer. Grundlage ist der Score aus Gewicht und Wiederholungen, bei Körpergewicht zählen die Wiederholungen. Ist ein Training eingetragen, zählt der Durchschnitt seiner Sätze, höchstens so viele wie im Ziel.</p>
+      <p class="hint">Jede Übung zählt gleich viel, egal wie schwer. Grundlage ist der Score aus Gewicht und Wiederholungen, bei Körpergewicht zählen die Wiederholungen. Ist ein Training eingetragen, zählt der Durchschnitt seiner Sätze, höchstens so viele, wie bei der Übung eingestellt sind.</p>
     </main>`;
   app.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { period = b.dataset.p; progressPage(); });
 }

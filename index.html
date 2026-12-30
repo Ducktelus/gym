@@ -168,7 +168,10 @@
   .sets b { font-weight:600; }
   .sets .off { color:var(--dim); }
   .sets .off b { font-weight:400; }
-  li.ex .val { align-self:stretch; display:flex; align-items:center; padding:0 10px; margin-right:-10px; border-radius:10px; transition:background-color .2s; }
+  ul.list li.ex { gap:4px; }
+  li.ex .note { margin:0 -12px 0 -8px; }
+  li.ex .name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  li.ex .val { flex:none; align-self:stretch; display:flex; align-items:center; padding:0 10px; margin-right:-10px; border-radius:10px; transition:background-color .2s; }
   li.ex .val:active { background:var(--raise); }
 
   /* Animationen */
