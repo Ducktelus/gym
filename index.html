@@ -103,13 +103,20 @@
   .menu button:active, .menu label:active { background:var(--raise); transform:none; }
 
   /* Menü von unten */
-  dialog.sheet { inset:auto 0 0 0; margin:0; width:100%; max-width:none; padding:0; border:0; border-radius:20px 20px 0 0; background:var(--card); color:var(--text);
+  dialog.sheet { inset:auto 0 0 0; margin:0; width:100%; max-width:none; padding:0; border:0; border-radius:20px 20px 0 0; background:var(--card); color:var(--text); transition:transform .3s var(--out);
     padding-bottom:env(safe-area-inset-bottom); animation:sheet-in .42s var(--out); }
   dialog.sheet::backdrop { background:rgba(0,0,0,.55); animation:fade-in .32s ease-out; }
   dialog.sheet.out { animation:sheet-out .26s var(--in) forwards; }
   dialog.sheet.out::backdrop { animation:fade-out .26s forwards; }
   .sheet .in { padding:6px 20px 20px; }
-  .sheet .handle { width:36px; height:4px; border-radius:2px; background:var(--line); margin:4px auto 14px; }
+  .sheet .handle { display:grid; place-items:center; height:28px; margin:-6px -20px 0; }
+  .sheet .handle::before { content:''; width:36px; height:4px; border-radius:2px; background:#4a505b; }
+  .sheet .handle, .sheet h3 { touch-action:none; user-select:none; -webkit-user-select:none; cursor:grab; }
+  .sheet h4 { display:flex; justify-content:space-between; align-items:baseline; margin:18px 0 6px; font-size:16px; }
+  .sheet h4 small { color:var(--dim); font-size:13px; font-weight:400; }
+  .news { list-style:none; margin:0; padding:0; color:var(--dim); font-size:15px; }
+  .news li { padding:7px 0; }
+  .news b { display:block; color:var(--text); font-weight:600; }
   .sheet h3 { margin:0 0 4px; font-size:19px; outline:none; }
   .sheet .note-text { white-space:pre-wrap; margin:8px 0 6px; color:var(--text); }
   .sheet-label { color:var(--dim); font-size:14px; margin:18px 0 6px; }

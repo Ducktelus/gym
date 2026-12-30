@@ -138,6 +138,23 @@ function sheet(html, setup) {
   d.addEventListener('cancel', e => { e.preventDefault(); close(); });
   d.onclick = e => { if (e.target === d) close(); }; // kein „return false“, sonst wird jeder Klick im Menü blockiert
   d.onclose = () => d.remove();
+  // Am Strich oder an der Überschrift nach unten ziehen: das Menü folgt dem Finger. Weit genug oder schnell genug = zu.
+  d.addEventListener('pointerdown', e => {
+    const grab = e.target.closest('.handle, h3');
+    if (!grab || !e.isPrimary || e.button) return;
+    const y0 = e.clientY, t0 = e.timeStamp;
+    let dy = 0;
+    grab.setPointerCapture(e.pointerId);
+    d.style.transition = 'none';
+    grab.onpointermove = ev => { dy = Math.max(0, ev.clientY - y0); d.style.transform = `translateY(${dy}px)`; };
+    grab.onpointerup = grab.onpointercancel = ev => {
+      grab.onpointermove = grab.onpointerup = grab.onpointercancel = null;
+      d.style.transition = '';
+      const fast = dy > 30 && dy / (ev.timeStamp - t0) > 0.5; // px pro ms
+      if (ev.type === 'pointerup' && (fast || dy > Math.min(120, d.offsetHeight / 3))) close();
+      else d.style.transform = '';
+    };
+  });
   document.body.append(d);
   d.showModal();
   setup?.(d, close);
@@ -195,6 +212,7 @@ function homePage() {
       <button class="icon" popovertarget="menu" aria-label="Menü">${I.dots}</button>
       <div id="menu" class="menu" popover>
         <button id="set">Einstellungen</button>
+        <button id="news">Was ist neu</button>
         <button id="exp">Sicherung exportieren</button>
         <label>Sicherung importieren<input id="imp" type="file" accept=".json,application/json" hidden></label>
       </div>
@@ -225,6 +243,7 @@ function homePage() {
     });
   const menu = app.querySelector('#menu');
   app.querySelector('#set').onclick = () => { menu.hidePopover(); settingsSheet(); };
+  app.querySelector('#news').onclick = () => { menu.hidePopover(); newsSheet(NEWS); };
   app.querySelector('#exp').onclick = () => {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([JSON.stringify(db, null, 1)], { type: 'application/json' }));
@@ -243,6 +262,33 @@ function homePage() {
       db = d; save(); applyAccent(); homePage();
     } catch { alert('Das ist keine gültige Sicherungsdatei.'); }
   };
+}
+
+// Neuigkeiten, neueste zuerst. Neues Update = neuer Eintrag oben mit der nächsten Nummer; er erscheint dann einmal beim Öffnen.
+const NEWS = [
+  { n: 2, title: 'Menüs wegziehen', date: '30.12.26', items: [
+    ['Runterziehen', 'Menüs von unten schließt du jetzt auch, indem du sie am Strich nach unten ziehst.'],
+    ['Was ist neu', 'Nach einem Update siehst du hier einmal, was sich geändert hat. Nachlesen kannst du es im Menü ⋮.'],
+  ] },
+  { n: 1, title: 'Score, Suche und Farben', date: '30.12.26', items: [
+    ['Neuer Score', 'Im Training zählt jetzt der Durchschnitt deiner Sätze, höchstens so viele wie im Ziel. Ein Dropsatz am Ende zählt nicht mit.'],
+    ['Nicht werten', 'Kurzes Training oder Maximalversuch? Mit dem Schalter bleibt es im Verlauf, zählt aber nicht für den Fortschritt.'],
+    ['Lupe im Verlauf', 'Such nach Notiz oder Datum, zum Beispiel „Oktober“.'],
+    ['Akzentfarbe', 'Wähl deine Farbe im Menü ⋮ unter „Einstellungen“.'],
+  ] },
+];
+const NEWS_KEY = KEY + '-news'; // zuletzt gesehene Nummer, gilt pro Handy und gehört nicht in die Sicherung
+const newsSheet = list => sheet(`<h3 tabindex="-1" autofocus>Was ist neu</h3>
+  ${list.map(u => `<h4>${u.title}<small>${u.date}</small></h4><ul class="news">${u.items.map(([t, x]) => `<li><b>${t}</b>${x}</li>`).join('')}</ul>`).join('')}
+  <button class="primary wide" id="ok">Alles klar</button>`, (d, close) => {
+  d.querySelector('#ok').onclick = close;
+  d.addEventListener('close', () => localStorage.setItem(NEWS_KEY, NEWS[0].n));
+});
+// Einmal nach einem Update zeigen. Wer die App ganz neu hat, kennt das Alte nicht und sieht nichts.
+function showNews() {
+  if (!db.plans.length) return localStorage.setItem(NEWS_KEY, NEWS[0].n);
+  const fresh = NEWS.filter(u => u.n > (+localStorage.getItem(NEWS_KEY) || 0));
+  if (fresh.length) newsSheet(fresh);
 }
 
 // Akzentfarbe: die erste ist der Standard, eine eigene steht als Hexwert in db.accent.
@@ -747,5 +793,6 @@ app.addEventListener('pointerout', e => {
 
 applyAccent();
 route();
+showNews();
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
