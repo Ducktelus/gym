@@ -14,6 +14,7 @@ const I = {
   chart: svg('<path d="M4 19h16"/><path d="M5 15l4-5 4 3 6-7"/>'),
   dots: svg('<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>'),
   note: svg('<path d="M5 4h14v11l-5 5H5z"/><path d="M9 9h6M9 13h4"/>', 18),
+  search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/>', 20),
   x: svg('<path d="M6 6l12 12M18 6L6 18"/>', 16),
   grip: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>',
 };
@@ -27,7 +28,7 @@ function clean(d) {
   const int = (v, def) => Number.isFinite(+v) && +v >= 1 ? Math.round(+v) : def;
   const wt = (v, def) => Number.isFinite(+v) && +v >= 0 ? Math.round(+v * 10) / 10 : def;
   const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  return { ...d, plans: d.plans.filter(obj).map(p => ({
+  return { ...d, accent: /^#[0-9a-f]{6}$/i.test(d.accent) ? d.accent : undefined, plans: d.plans.filter(obj).map(p => ({
     ...p, id: str(p.id, id()), name: str(p.name, 'Plan'), seen: Number.isFinite(p.seen) ? p.seen : undefined,
     days: Array.isArray(p.days) ? p.days.filter(n => Number.isInteger(n) && n >= 0 && n < 7) : [], skip: p.skip === true,
     exercises: (Array.isArray(p.exercises) ? p.exercises : []).filter(obj).map(e => {
@@ -38,7 +39,7 @@ function clean(d) {
         .sort((a, b) => a.t - b.t);
       if (!x.log.length) x.log.push({ t: Date.now(), sets: x.sets, reps: x.reps, weight: x.weight });
       const sess = s => obj(s) && Number.isFinite(s.t) && Array.isArray(s.sets)
-        ? { t: s.t, sets: s.sets.filter(obj).map(y => ({ reps: int(y.reps, x.reps), weight: wt(y.weight, x.weight) })), note: typeof s.note === 'string' ? s.note : '' } : null;
+        ? { t: s.t, sets: s.sets.filter(obj).map(y => ({ reps: int(y.reps, x.reps), weight: wt(y.weight, x.weight) })), note: typeof s.note === 'string' ? s.note : '', skip: s.skip === true } : null;
       x.sessions = (Array.isArray(e.sessions) ? e.sessions : []).map(sess).filter(s => s?.sets.length).sort((a, b) => a.t - b.t);
       x.draft = sess(e.draft)?.sets.length ? sess(e.draft) : undefined;
       return x;
@@ -62,10 +63,12 @@ const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 // und „Wdh hoch, dann Gewicht hoch und Wdh zurück“ zählt trotzdem als Fortschritt.
 // Bei 0 kg (Körpergewicht, z. B. Klimmzüge) zählen die Wiederholungen.
 // ponytail: wechselt eine Übung von 0 kg auf Zusatzgewicht, springt der Score; Körpergewicht als Einstellung, falls das vorkommt.
-// Die Anzahl der Sätze zählt nicht: Zielwerte = Score eines Satzes, eingetragenes Training = sein bester Satz.
+// Zielwerte: alle Sätze gleich, also Score eines Satzes. Training: Durchschnitt über so viele Sätze, wie das Ziel
+// damals hatte. Weitere Sätze (z. B. ein Dropsatz am Ende) zählen nicht, fehlende zählen als 0.
 const rm = (w, r) => w > 0 ? w * (1 + r / 30) : r;
 const score = e => rm(e.weight, e.reps);
-const sessScore = s => Math.max(...s.sets.map(x => rm(x.weight, x.reps)));
+const goalSets = (ex, t) => (ex.log.findLast(l => l.t <= t) || ex.log[0]).sets;
+const sessScore = (ex, s) => { const n = goalSets(ex, s.t); return s.sets.slice(0, n).reduce((a, x) => a + rm(x.weight, x.reps), 0) / n; };
 const wt = n => n ? `${kg(n)} kg` : 'KG';
 const same = (a, b) => a.sets === b.sets && a.reps === b.reps && a.weight === b.weight;
 const back = href => `<a class="back icon" href="${href}" aria-label="Zurück">${I.back}</a>`;
@@ -191,6 +194,7 @@ function homePage() {
       ${any ? `<a class="icon" href="#/fortschritt" aria-label="Fortschritt">${I.chart}</a>` : ''}
       <button class="icon" popovertarget="menu" aria-label="Menü">${I.dots}</button>
       <div id="menu" class="menu" popover>
+        <button id="set">Einstellungen</button>
         <button id="exp">Sicherung exportieren</button>
         <label>Sicherung importieren<input id="imp" type="file" accept=".json,application/json" hidden></label>
       </div>
@@ -220,6 +224,7 @@ function homePage() {
       save(); close(); homePage();
     });
   const menu = app.querySelector('#menu');
+  app.querySelector('#set').onclick = () => { menu.hidePopover(); settingsSheet(); };
   app.querySelector('#exp').onclick = () => {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([JSON.stringify(db, null, 1)], { type: 'application/json' }));
@@ -235,9 +240,44 @@ function homePage() {
       const d = clean(JSON.parse(await f.text()));
       if (!d) throw 0;
       if (!confirm(`${d.plans.length} Pläne importieren? Die aktuellen Daten werden ersetzt.`)) return;
-      db = d; save(); homePage();
+      db = d; save(); applyAccent(); homePage();
     } catch { alert('Das ist keine gültige Sicherungsdatei.'); }
   };
+}
+
+// Akzentfarbe: die erste ist der Standard, eine eigene steht als Hexwert in db.accent.
+const ACCENTS = [['Grün', '#4ade80'], ['Türkis', '#2dd4bf'], ['Blau', '#60a5fa'], ['Violett', '#a78bfa'], ['Pink', '#f472b6'], ['Orange', '#fb923c'], ['Gelb', '#facc15']];
+// Zu dunkle Farben aufhellen, bis sie als Text auf den Karten (#22252c) lesbar sind (Kontrast 4,5).
+// Dadurch bleibt auch die dunkle Schrift auf farbigen Knöpfen immer lesbar.
+function readable(hex) {
+  let c = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  const lum = c => c.map(v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+  while ((lum(c) + 0.05) / (lum([0x22, 0x25, 0x2c]) + 0.05) < 4.5) {
+    const m = Math.max(...c); // erst voll aufdrehen (Farbe bleibt kräftig), dann Richtung Weiß
+    c = c.map(v => m >= 255 ? v + (255 - v) * 0.05 : m ? Math.min(255, v * 1.05) : 1);
+  }
+  return '#' + c.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+}
+const applyAccent = () => document.documentElement.style.setProperty('--acc', readable(db.accent || ACCENTS[0][1]));
+
+function settingsSheet() {
+  const cur = () => (db.accent || ACCENTS[0][1]).toLowerCase();
+  const own = () => !ACCENTS.some(a => a[1] === cur());
+  sheet(`<h3 tabindex="-1" autofocus>Einstellungen</h3>
+    <p class="sheet-label" id="al">Akzentfarbe</p>
+    <div class="swatches" role="group" aria-labelledby="al">${ACCENTS.map(([n, c]) => `<button type="button" data-c="${c}"><i style="background:${c}"></i>${n}</button>`).join('')}
+      <label class="own"><input type="color" value="${cur()}"><i></i>Eigene</label></div>`, d => {
+    const input = d.querySelector('.own input');
+    const show = () => {
+      d.querySelectorAll('[data-c]').forEach(b => b.setAttribute('aria-pressed', b.dataset.c === cur()));
+      input.parentElement.classList.toggle('on', own());
+      d.querySelector('.own i').style.background = own() ? readable(cur()) : '';
+    };
+    const pick = c => { db.accent = c; save(); applyAccent(); show(); };
+    d.querySelectorAll('[data-c]').forEach(b => b.onclick = () => pick(b.dataset.c));
+    input.oninput = () => pick(input.value);
+    show();
+  });
 }
 
 function planSheet(plan) {
@@ -379,7 +419,7 @@ function showNote(ex) {
 function exPage(plan, ex) {
   const isNew = !ex;
   const v = ex || { name: '', note: '', sets: 3, reps: 10, weight: '' };
-  // Von der Fortschritts-Seite geöffnet: Zurück, Speichern und Löschen führen dorthin, sonst in den Plan.
+  // Von der Fortschritts-Seite geöffnet: Zurück und Speichern führen dorthin, sonst in den Plan.
   const ret = cameFrom === '#/fortschritt' ? '#/fortschritt' : `#/plan/${plan.id}`;
   app.innerHTML = `
     <header>${back(ret)}<h1>${isNew ? 'Neue Übung' : esc(v.name)}</h1></header>
@@ -404,6 +444,27 @@ function exPage(plan, ex) {
     ex.sessions = ex.sessions.filter(x => x !== s);
     save(); redraw();
   });
+  // Lupe: Verlauf nach Notiz und Datum filtern („26.12“ oder „Dezember“), alle Wörter müssen vorkommen. Nochmal antippen schließt die Suche und zeigt wieder alles.
+  const hs = app.querySelector('#hs'), hq = app.querySelector('#hq');
+  const filter = () => {
+    const words = hq.value.toLowerCase().split(/[\s,]+/).filter(Boolean), lis = [...app.querySelectorAll('.log > li.entry')];
+    lis.forEach(li => {
+      const e = li.dataset.s ? ex.sessions[+li.dataset.s] : ex.log[+li.dataset.l];
+      const dt = new Date(e.t), short = day(e.t); // 05.01.27, 5.1.27, 5.1.2027, Dienstag, 5. Januar 2027
+      const text = [short, short.replace(/\b0/g, ''), dt.toLocaleDateString('de-DE'), dt.toLocaleDateString('de-DE', { dateStyle: 'full' }), e.note || ''].join('\n').toLowerCase();
+      li.hidden = !words.every(w => text.includes(w));
+    });
+    app.querySelector('#hn').hidden = lis.some(li => !li.hidden);
+  };
+  if (hs) hs.onclick = () => {
+    hq.hidden = !hq.hidden;
+    hs.setAttribute('aria-expanded', !hq.hidden);
+    app.querySelector('main figure')?.toggleAttribute('hidden', !hq.hidden); // Treffer direkt unter dem Feld, nicht hinter der Tastatur
+    if (hq.hidden) hq.value = '';
+    filter();
+    if (!hq.hidden) { hq.focus({ preventScroll: true }); hs.parentElement.scrollIntoView(); }
+  };
+  if (hq) hq.oninput = filter;
   // Lange auf einen Eintrag im Verlauf drücken: Werte nachträglich ändern.
   app.querySelectorAll('.log > li.entry').forEach(li => longPress(li, () => {
     if (li.dataset.s) trainingSheet(ex, redraw, ex.sessions[+li.dataset.s]);
@@ -436,7 +497,7 @@ const perDay = pts => [...new Map(pts.map(p => [day(p[0]), p])).values()];
 const pct = g => signed(Math.abs(g) < 10 ? r1(g) : Math.round(g), ' %');
 // Score-Verlauf einer Übung, ein Punkt pro Tag: die Zielwerte, an Tagen mit eingetragenem Training dessen echte Sätze.
 const dayStart = t => new Date(t).setHours(0, 0, 0, 0);
-const series = ex => perDay([...ex.log.map(l => [l.t, score(l), 0]), ...(ex.sessions || []).map(s => [s.t, sessScore(s), 1])]
+const series = ex => perDay([...ex.log.map(l => [l.t, score(l), 0]), ...(ex.sessions || []).filter(s => !s.skip).map(s => [s.t, sessScore(ex, s), 1])]
   .sort((a, b) => dayStart(a[0]) - dayStart(b[0]) || a[2] - b[2] || a[0] - b[0])).map(([t, v]) => [t, v]);
 // Score zum Zeitpunkt t (vor dem ersten Eintrag gilt der Startwert) und Zuwachs seitdem bis heute.
 const scoreAt = (e, t) => { const s = series(e); let v = s[0][1]; for (const [pt, pv] of s) { if (pt > t) break; v = pv; } return v; };
@@ -446,6 +507,7 @@ const gainSince = (e, t) => { const a = scoreAt(e, t), s = series(e); return a >
 // (oder dem heutigen Eintrag); pro Tag bleibt ein Training, erneutes Speichern ersetzt es.
 // Ein Training ändert die Zielwerte nie: ein einzelner guter Satz heißt noch nicht, dass das Ziel geschafft ist.
 // Was eingetippt ist, bleibt als Entwurf (ex.draft) gespeichert, auch wenn das Menü zugeht: Satz eintragen, Menü zu, nächster Satz.
+// skip = steht im Verlauf, zählt aber nirgends mit (kurzes Training, Maximalversuch).
 // edit = ein älteres Training aus dem Verlauf ändern (ohne Entwurf).
 function trainingSheet(ex, done, edit) {
   const now = Date.now();
@@ -456,10 +518,11 @@ function trainingSheet(ex, done, edit) {
     <p class="quick-now">${edit ? `Training vom ${day(edit.t)}` : `Ziel ${ex.sets} × ${ex.reps} · ${wt(ex.weight)}`}</p>
     <form id="tf"><div id="rows"></div>
       <button type="button" class="wide" id="more">+ Satz</button>
-      <label for="tn">Notiz zum Training</label><textarea id="tn" rows="2" placeholder="z. B. letzter Satz mit Hilfe">${esc((draft || today)?.note || '')}</textarea>
+      <label for="tn">Notiz zum Training</label><textarea id="tn" rows="2" placeholder="z. B. Maximalgewicht getestet">${esc((draft || today)?.note || '')}</textarea>
+      <label class="toggle"><input type="checkbox" id="ts" ${(draft || today)?.skip ? 'checked' : ''}><span>Nicht werten<small>Bleibt im Verlauf, zählt aber nicht für den Fortschritt</small></span></label>
       <button class="primary wide">${edit ? 'Änderung speichern' : 'Training speichern'}</button></form>`, (d, close) => {
     d.addEventListener('close', done);
-    const box = d.querySelector('#rows'), note = d.querySelector('#tn');
+    const box = d.querySelector('#rows'), note = d.querySelector('#tn'), skip = d.querySelector('#ts');
     const read = () => rows = rows.map((r, i) => ({
       reps: Math.max(1, Math.round(num(box.querySelector(`[name=r${i}]`).value)) || r.reps),
       weight: Math.max(0, r1(num(box.querySelector(`[name=w${i}]`).value)) || 0) }));
@@ -467,14 +530,15 @@ function trainingSheet(ex, done, edit) {
       <input name="r${i}" type="number" inputmode="numeric" min="1" step="1" required value="${r.reps}" aria-label="Wiederholungen Satz ${i + 1}"><i>Wdh</i>
       <input name="w${i}" inputmode="decimal" pattern="\\d{1,4}([.,]\\d)?" placeholder="KG" value="${r.weight ? kg(r.weight) : ''}" aria-label="Gewicht Satz ${i + 1} in kg"><i>kg</i>
       ${rows.length > 1 ? `<button type="button" class="icon" data-rm="${i}" aria-label="Satz ${i + 1} entfernen">${I.x}</button>` : '<span></span>'}</div>`).join('');
-    const keep = () => { if (!edit) { read(); ex.draft = { t: Date.now(), sets: rows, note: note.value.trim() }; save(); } };
+    const extra = () => ({ note: note.value.trim(), skip: skip.checked });
+    const keep = () => { if (!edit) { read(); ex.draft = { t: Date.now(), sets: rows, ...extra() }; save(); } };
     draw();
-    box.oninput = note.oninput = keep;
+    box.oninput = note.oninput = skip.onchange = keep;
     d.querySelector('#more').onclick = () => { read(); rows.push({ ...rows[rows.length - 1] }); draw(); keep(); };
     box.onclick = e => { const b = e.target.closest('[data-rm]'); if (b) { read(); rows.splice(+b.dataset.rm, 1); draw(); keep(); } };
     d.querySelector('#tf').onsubmit = e => {
       e.preventDefault(); read();
-      const s = { t: edit ? edit.t : Date.now(), sets: rows, note: note.value.trim() };
+      const s = { t: edit ? edit.t : Date.now(), sets: rows, ...extra() };
       ex.sessions = ex.sessions.filter(x => x !== today).concat(s).sort((a, b) => a.t - b.t);
       if (!edit) delete ex.draft;
       save(); close();
@@ -508,8 +572,9 @@ function stats(ex) {
   const change = (a, b, key, label, f = kg) => a[key] === b[key] ? '' :
     `<span class="${b[key] > a[key] ? 'up' : 'down'}">${label}${f(a[key])} → ${f(b[key])}</span>`;
   const entries = [...log.map((e, i) => ({ t: e.t, sc: score(e), kind: i ? 'Ziel' : 'Start', i, e })),
-    ...(ex.sessions || []).map((s, i) => ({ t: s.t, sc: sessScore(s), kind: 'Training', i, s }))].sort((a, b) => a.t - b.t);
-  entries.forEach((x, k) => x.d = k ? (x.sc / entries[k - 1].sc - 1) * 100 : null);
+    ...(ex.sessions || []).map((s, i) => ({ t: s.t, sc: s.skip ? null : sessScore(ex, s), kind: 'Training', i, s }))].sort((a, b) => a.t - b.t);
+  let last = null; // letzter gewerteter Eintrag
+  for (const x of entries) { x.d = last && x.sc !== null ? (x.sc / last.sc - 1) * 100 : null; if (x.sc !== null) last = x; }
   const items = entries.reverse().map(x => {
     const del = x.s ? `<button class="icon" data-sdel="${x.i}" aria-label="Training vom ${day(x.t)} löschen">${I.x}</button>`
       : log.length > 1 ? `<button class="icon" data-del="${x.i}" aria-label="Eintrag vom ${day(x.t)} löschen">${I.x}</button>` : '';
@@ -517,22 +582,24 @@ function stats(ex) {
       : `<span class="delta${x.d > 0 ? ' up' : ''}">${pct(x.d)}</span>`;
     let body;
     if (x.s) {
-      const rms = x.s.sets.map(y => rm(y.weight, y.reps)), best = rms.indexOf(Math.max(...rms)), mark = rms.some(r => r !== rms[0]);
-      body = `<ol class="sets">${x.s.sets.map((y, j) => `<li${mark && j === best ? ' class="best"' : ''}><span>Satz ${j + 1}</span>
-        <span><b>${y.reps}</b> Wdh</span><span>${y.weight ? `<b>${kg(y.weight)}</b> kg` : '<b>KG</b>'}</span>${mark && j === best ? '<em>bester Satz</em>' : ''}</li>`).join('')}</ol>${x.s.note ? `<p class="tnote">${esc(x.s.note)}</p>` : ''}`;
+      const n = x.s.skip ? 0 : goalSets(ex, x.t);
+      body = `<ol class="sets">${x.s.sets.map((y, j) => `<li${j >= n ? ' class="off"' : ''}><span>Satz ${j + 1}</span>
+        <span><b>${y.reps}</b> Wdh</span><span>${y.weight ? `<b>${kg(y.weight)}</b> kg` : '<b>KG</b>'}</span></li>`).join('')}</ol>${x.s.note ? `<p class="tnote">${esc(x.s.note)}</p>` : ''}`;
     } else {
       const p = log[x.i - 1], e = x.e;
       body = `<p class="chg">${p ? [change(p, e, 'weight', '', wt), change(p, e, 'reps', 'Wdh '), change(p, e, 'sets', 'Sätze ')].filter(Boolean).join(' · ')
         : `${e.sets} × ${e.reps} · ${wt(e.weight)}`}</p>`;
     }
     return `<li class="entry" ${x.s ? `data-s="${x.i}"` : `data-l="${x.i}"`}><div class="eh"><time>${day(x.t)}</time><span class="kind">${x.kind}</span>
-      <span class="sc">Score ${kg(r1(x.sc))}</span>${delta}${del}</div>${body}</li>`;
+      <span class="sc">${x.sc === null ? 'ohne Wertung' : `Score ${kg(r1(x.sc))}`}</span>${delta}${del}</div>${body}</li>`;
   }).join('');
   const g = gainSince(ex, Date.now() - 30 * D);
   const pts = series(ex);
-  return `<h2>Verlauf</h2>
+  return `<div class="h2row"><h2>Verlauf</h2>${entries.length > 1 ? `<button class="icon" id="hs" aria-label="Verlauf durchsuchen" aria-expanded="false">${I.search}</button>` : ''}</div>
+    <input id="hq" type="search" placeholder="Notiz oder Datum" aria-label="Verlauf durchsuchen" enterkeyhint="search" autocomplete="off" hidden>
     ${pts.length > 1 ? chart(pts, ex.weight ? 'Score' : 'Wiederholungen', g === null ? '' : `Letzte 30 Tage <b>${pct(g)}</b>`) : ''}
     <ul class="log">${items}</ul>
+    <p class="empty" id="hn" hidden>Nichts gefunden.</p>
     <p class="hint">Lange drücken: Eintrag bearbeiten</p>`;
 }
 
@@ -575,7 +642,7 @@ function progressPage() {
       ${chart(total.pts, 'Alle Übungen', `<b>${pct(total.gain)}</b> ${text}`, ' %')}
       ${plans.length > 1 ? `<h2>Pläne</h2>${ranking(plans)}` : ''}
       <h2>Übungen</h2>${ranking(rows)}
-      <p class="hint">Jede Übung zählt gleich viel, egal wie schwer. Grundlage ist der Score aus Gewicht und Wiederholungen, bei Körpergewicht zählen die Wiederholungen. Ist ein Training eingetragen, zählt dessen bester Satz.</p>
+      <p class="hint">Jede Übung zählt gleich viel, egal wie schwer. Grundlage ist der Score aus Gewicht und Wiederholungen, bei Körpergewicht zählen die Wiederholungen. Ist ein Training eingetragen, zählt der Durchschnitt seiner Sätze, höchstens so viele wie im Ziel.</p>
     </main>`;
   app.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { period = b.dataset.p; progressPage(); });
 }
@@ -635,15 +702,15 @@ function chart(pts, title, note, unit = '') {
   const data = pts.map(([t, v]) => [x(t), y(v), `${day(t)} · ${fmt(v)}`]);
   return `<figure><figcaption><span>${title}</span><span class="note">${note}</span></figcaption>
     <svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}" data-pts="${esc(JSON.stringify(data))}">
-    <defs><linearGradient id="fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4ade80" stop-opacity=".16"/><stop offset="1" stop-color="#4ade80" stop-opacity="0"/></linearGradient></defs>
+    <defs><linearGradient id="fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--acc)" stop-opacity=".16"/><stop offset="1" stop-color="var(--acc)" stop-opacity="0"/></linearGradient></defs>
     <line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" stroke="#30343c"/>
     <polygon class="fade" points="${x(t0)},${H - B} ${line} ${x(t1)},${H - B}" fill="url(#fill)"/>
     <line class="fade late" x1="${x(t0)}" y1="${y(fit(t0))}" x2="${x(t1)}" y2="${y(fit(t1))}" stroke="#9aa0ab" stroke-width="1.5" stroke-dasharray="5 4"/>
-    <polyline class="draw" pathLength="1" points="${line}" fill="none" stroke="#4ade80" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+    <polyline class="draw" pathLength="1" points="${line}" fill="none" stroke="var(--acc)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
     <text x="${L - 6}" y="${y(d1) + 4}" text-anchor="end">${fmt(d1)}</text>
     ${d1 > d0 ? `<text x="${L - 6}" y="${y(d0) + 4}" text-anchor="end">${fmt(d0)}</text>` : ''}
     <text x="${L}" y="${H - 6}">${day(t0)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${day(t1)}</text>
-    <g class="cursor"><line class="cl" y1="${T}" y2="${H - B}" stroke="#9aa0ab"/><circle class="cd" r="4.5" fill="#4ade80" stroke="#22252c" stroke-width="2"/></g>
+    <g class="cursor"><line class="cl" y1="${T}" y2="${H - B}" stroke="#9aa0ab"/><circle class="cd" r="4.5" fill="var(--acc)" stroke="#22252c" stroke-width="2"/></g>
   </svg></figure>`;
 }
 
@@ -678,6 +745,7 @@ app.addEventListener('pointerout', e => {
   if (svg && e.pointerType === 'mouse' && !svg.contains(e.relatedTarget)) unscrub(svg);
 });
 
+applyAccent();
 route();
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
