@@ -16,6 +16,8 @@ const I = {
   dots: svg('<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>'),
   note: svg('<path d="M5 4h14v11l-5 5H5z"/><path d="M9 9h6M9 13h4"/>', 18),
   search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/>', 20),
+  minus: svg('<path d="M6 12h12"/>', 18),
+  plus: svg('<path d="M6 12h12M12 6v12"/>', 18),
   x: svg('<path d="M6 6l12 12M18 6L6 18"/>', 16),
   grip: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>',
 };
@@ -71,7 +73,8 @@ const r1 = n => Math.round(n * 10) / 10;
 const kg = n => n.toLocaleString('de-DE', { maximumFractionDigits: 1, useGrouping: false });
 const signed = (n, unit) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${kg(Math.abs(n))}${unit}`;
 const num = s => Number(String(s).trim().replace(',', '.'));
-const day = t => new Date(t).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' });
+const dayFmt = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' });
+const day = t => dayFmt.format(t);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 // Score = geschätztes Maximalgewicht für 1 Wiederholung (Epley). Steigt mit Gewicht und Wdh,
 // und „Wdh hoch, dann Gewicht hoch und Wdh zurück“ zählt trotzdem als Fortschritt.
@@ -121,16 +124,41 @@ function route() {
 // Seitenwechsel: tiefer = von rechts herein, zurück = nach rechts hinaus (View Transitions).
 const depth = h => { const p = h.split('/')[1]; return p === 'ex' ? 2 : p ? 1 : 0; };
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const buzz = ms => navigator.vibrate?.(ms);
+const anim = (el, frames, duration, delay = 0) => calm.matches ? null : el.animate(frames, { duration, delay, easing: 'cubic-bezier(.16,1,.3,1)', fill: 'backwards' });
+const ENTER = [{ opacity: 0, transform: 'translateY(-10px) scale(.97)' }, {}];
+// Neu zeichnen, ohne dass etwas springt: Zeilen mit data-id gleiten von ihrem alten an den neuen Platz, neue blenden ein.
+function flip(render) {
+  const rows = () => [...app.querySelectorAll('[data-id]')].filter(e => e.offsetHeight);
+  const old = new Map(rows().map(e => [e.dataset.id, e.getBoundingClientRect().top]));
+  render();
+  for (const e of rows()) {
+    const was = old.get(e.dataset.id), dy = was - e.getBoundingClientRect().top;
+    if (was === undefined) anim(e, ENTER, 380);
+    else if (Math.abs(dy) > 1) anim(e, [{ transform: `translateY(${dy}px)` }, {}], 320);
+  }
+}
+// Name der Zeile, die zu einer Seite gehört: er gleitet beim Öffnen in die Überschrift und beim Zurückgehen wieder in die Liste.
+const rowTitle = hash => [...app.querySelectorAll('[data-id], a[href]')]
+  .find(e => e.dataset.id === hash.split('/').pop() || e.getAttribute('href') === hash)?.querySelector('.t');
 let lastHash = location.hash, cameFrom = ''; // cameFrom: Seite, von der aus man tiefer gegangen ist (für „Zurück“)
 addEventListener('hashchange', () => {
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
   fullLog = '';
   const dir = depth(location.hash) >= depth(lastHash) ? 'forward' : 'back';
   if (depth(location.hash) > depth(lastHash)) cameFrom = lastHash;
-  lastHash = location.hash;
+  const from = lastHash, to = location.hash, head = () => app.querySelector('h1 .t');
+  lastHash = to;
   if (!document.startViewTransition || calm.matches) return route();
   document.documentElement.dataset.dir = dir;
-  document.startViewTransition(route);
+  const old = dir === 'back' ? head() : rowTitle(to);
+  if (old) old.style.viewTransitionName = 'title';
+  let now;
+  document.startViewTransition(() => {
+    route();
+    now = old && (dir === 'back' ? rowTitle(from) : head());
+    if (now) now.style.viewTransitionName = 'title';
+  }).finished.finally(() => now?.style.removeProperty('view-transition-name'));
 });
 
 // Langer Druck wie in der Galerie: die Zeile gibt beim Halten nach, nach 450 ms rastet die Aktion ein.
@@ -252,7 +280,7 @@ function homePage() {
     <main>
       <ul class="list" id="plans">${db.plans.map(p => `
         <li class="tap plan" data-id="${p.id}"><span class="grip" aria-label="Verschieben">${I.grip}</span>
-          <span class="name">${esc(p.name)}<small>${sub(p)}</small></span>
+          <span class="name"><span class="t">${esc(p.name)}</span><small>${sub(p)}</small></span>
           ${up.plans.includes(p) ? `<b class="tag">${up.tag}</b>` : `<span class="chev">${I.next}</span>`}</li>`).join('')}
       </ul>
       ${db.plans.length ? hint('Lange drücken: Tage, Umbenennen, Löschen<br>Am Griff ziehen: Reihenfolge') : '<p class="empty">Noch kein Plan. Leg unten einen an.</p>'}
@@ -263,7 +291,7 @@ function homePage() {
     longPress(li, () => planSheet(plan), e => e.target.closest('.grip'));
     li.onclick = e => { if (tapped() && !e.target.closest('.grip')) location.hash = `#/plan/${plan.id}`; };
   });
-  dragSort(app.querySelector('#plans'), db.plans, () => { save(); homePage(); });
+  dragSort(app.querySelector('#plans'), db.plans, () => { save(); flip(homePage); });
   app.querySelector('#add').onclick = () => sheet(`<h3>Neuer Plan</h3>
     <form class="add" id="np"><input name="n" placeholder="z. B. Beine" required autofocus aria-label="Name des Plans" enterkeyhint="done"><button class="primary">Anlegen</button></form>`,
     (d, close) => d.querySelector('#np').onsubmit = e => {
@@ -271,7 +299,7 @@ function homePage() {
       const n = e.target.n.value.trim();
       if (!n) return;
       db.plans.push({ id: uid(), name: n, exercises: [], days: [], skip: false });
-      save(); close(); homePage();
+      save(); close(); flip(homePage);
     });
   const menu = app.querySelector('#menu');
   app.querySelector('#set').onclick = () => { menu.hidePopover(); settingsSheet(); };
@@ -299,6 +327,14 @@ function homePage() {
 // Neuigkeiten, neueste zuerst. Neues Update = neuer Eintrag oben mit der nächsten Nummer; er erscheint dann einmal beim Öffnen.
 // Stil nach ASD-STE100: kurze Sätze, aktiv, Gegenwart, eine Aussage oder Anweisung pro Satz, immer dasselbe Wort für dieselbe Sache.
 const NEWS = [
+  { n: 5, title: 'Feinschliff', date: '01.01.27', items: [
+    ['Plus und Minus', 'Halte +1 oder −1 gedrückt. Die App zählt dann weiter.'],
+    ['Training eintragen', 'Ändere Wiederholungen und Gewicht mit − und +. Du kannst die Zahl auch weiter selbst eingeben.'],
+    ['Zeitraum', 'Wähle auch bei einer Übung „Monat“, „Jahr“ oder „Gesamt“.'],
+    ['Bestwert', 'Der Verlauf und das Diagramm zeigen dein bestes Training.'],
+    ['Übungsseite', '„Training eintragen“ hat jetzt deine Farbe. Nach einer Änderung bekommt „Speichern“ die Farbe.'],
+    ['Bewegung', 'Namen, Listen und Zahlen bewegen sich jetzt fließend.'],
+  ] },
   { n: 4, title: 'Nur Trainings zählen', date: '01.01.27', items: [
     ['Verlauf', 'Der Verlauf zeigt nur Trainings. Nur Trainings ändern den Score.'],
     ['Stand', 'Der Stand zeigt deine Werte an der Maschine. Er ändert den Score nicht.'],
@@ -400,7 +436,7 @@ function planSheet(plan) {
       plan.name = name; save(); close(); homePage();
     };
     armed(d.querySelector('#pd'), n ? `Wirklich löschen? ${n} Übung${n > 1 ? 'en' : ''} samt Verlauf` : 'Wirklich löschen?',
-      () => { db.plans = db.plans.filter(p => p !== plan); save(); close(); homePage(); });
+      () => { db.plans = db.plans.filter(p => p !== plan); save(); close(); flip(homePage); });
   });
 }
 
@@ -431,12 +467,12 @@ function planPage(plan) {
   const exs = plan.exercises;
   const cell = (ex, k, v) => `<i class="n${flash[ex.id]?.[k] ? ` bump-${flash[ex.id][k]}` : ''}">${v}</i>`;
   app.innerHTML = `
-    <header>${back('#/')}<h1>${esc(plan.name)}</h1></header>
+    <header>${back('#/')}<h1><span class="t">${esc(plan.name)}</span></h1></header>
     <main>
       <ul class="list" id="exs">${exs.map(ex => `
         <li class="ex${flash[ex.id] ? ` flash-${flash[ex.id].dir}` : ''}" data-id="${ex.id}">
           <span class="grip" aria-label="Verschieben">${I.grip}</span>
-          <span class="name">${esc(ex.name)}</span>
+          <span class="name"><span class="t">${esc(ex.name)}</span></span>
           ${ex.note ? `<button class="icon note" aria-label="Notiz anzeigen">${I.note}</button>` : ''}
           <span class="val"><span><b>${ex.sets} × ${cell(ex, 'r', ex.reps)}</b> · <b>${cell(ex, 'w', ex.weight ? kg(ex.weight) : 'KG')}</b>${ex.weight ? ' kg' : ''}</span></span>
         </li>`).join('')}
@@ -446,7 +482,7 @@ function planPage(plan) {
     <div class="bar"><a class="btn${exs.length ? '' : ' primary'}" href="#/ex/${plan.id}/neu">+ Übung</a></div>`;
   flash = {};
 
-  const rerender = () => planPage(plan);
+  const rerender = () => flip(() => planPage(plan));
   const ul = app.querySelector('#exs');
   ul.querySelectorAll('li').forEach(li => {
     const ex = exs.find(x => x.id === li.dataset.id);
@@ -461,6 +497,21 @@ function planPage(plan) {
   dragSort(ul, exs, () => { save(); rerender(); });
 }
 
+// Zählknöpfe in einem Menü: Antippen = ein Schritt, gedrückt halten = zählt weiter, bis man loslässt.
+function holdable(d, sel, step) {
+  let timer, held;
+  const stop = () => { clearTimeout(timer); clearInterval(timer); };
+  d.addEventListener('pointerdown', e => {
+    const b = e.target.closest(sel);
+    stop(); held = false;
+    if (b) timer = setTimeout(() => { held = true; step(b); timer = setInterval(() => step(b), 110); }, 400);
+  });
+  ['pointerup', 'pointercancel', 'close'].forEach(t => d.addEventListener(t, stop));
+  d.addEventListener('pointerout', e => { if (e.target.closest(sel) && !e.target.closest(sel).contains(e.relatedTarget)) stop(); });
+  d.addEventListener('contextmenu', e => { if (e.target.closest(sel)) e.preventDefault(); });
+  d.addEventListener('click', e => { const b = e.target.closest(sel); if (b && !held) step(b); held = false; });
+}
+
 // Zahlen einer Übung antippen: beliebig oft ±1, erst „Übernehmen“ ändert den Stand. Die geänderten Zahlen leuchten danach auf.
 function quickSheet(ex, done) {
   let { reps, weight } = ex;
@@ -469,11 +520,14 @@ function quickSheet(ex, done) {
     <div class="quick">${['1,0|+1 Wdh', '0,1|+1 kg', '-1,0|−1 Wdh', '0,-1|−1 kg'].map(s => s.split('|')).map(([d, l]) =>
       `<button data-q="${d}">${l}</button>`).join('')}</div>
     <button class="primary wide" id="qs">Übernehmen</button>`, (d, close) => {
-    const show = () => d.querySelector('.quick-now').textContent = `${ex.sets} × ${reps} · ${wt(weight)}`;
+    const roll = (v, n) => `<i class="n${n ? ` tick-${n > 0 ? 'up' : 'down'}` : ''}">${v}</i>`;
+    const show = (dr = 0, dk = 0) => d.querySelector('.quick-now').innerHTML = `${ex.sets} × ${roll(reps, dr)} · ${roll(wt(weight), dk)}`;
     show();
-    d.querySelectorAll('[data-q]').forEach(b => b.onclick = () => {
+    holdable(d, '[data-q]', b => {
       const [dr, dk] = b.dataset.q.split(',').map(Number);
-      reps = Math.max(1, reps + dr); weight = Math.max(0, r1(weight + dk)); show();
+      const r = Math.max(1, reps + dr), w = Math.max(0, r1(weight + dk));
+      if (r === reps && w === weight) return; // schon am kleinsten Wert
+      reps = r; weight = w; buzz(8); show(dr, dk);
     });
     d.querySelector('#qs').onclick = () => {
       const dir = n => n > 0 ? 'up' : n < 0 ? 'down' : '', r = dir(reps - ex.reps), w = dir(weight - ex.weight);
@@ -498,7 +552,9 @@ function dragSort(ul, list, done) {
     li.style.transform = 'scale(1.02)';
     g.onpointermove = ev => {
       const dy = ev.clientY - y0;
+      const was = to;
       to = Math.max(0, Math.min(items.length - 1, from + Math.round(dy / h)));
+      if (to !== was) buzz(8);
       li.style.transform = `translateY(${dy}px) scale(1.02)`;
       items.forEach((it, i) => {
         if (it !== li) it.style.transform = i > from && i <= to ? `translateY(${-h}px)` : i < from && i >= to ? `translateY(${h}px)` : '';
@@ -523,7 +579,7 @@ function exPage(plan, ex) {
   // Von der Fortschritts-Seite geöffnet: Zurück und Speichern führen dorthin, sonst in den Plan.
   const ret = cameFrom === '#/fortschritt' ? '#/fortschritt' : `#/plan/${plan.id}`;
   app.innerHTML = `
-    <header>${back(ret)}<h1>${isNew ? 'Neue Übung' : esc(v.name)}</h1></header>
+    <header>${back(ret)}<h1><span class="t">${isNew ? 'Neue Übung' : esc(v.name)}</span></h1></header>
     <main>
       <form id="f">
         <label for="n">Übung / Maschine</label><input id="n" name="n" value="${esc(v.name)}" required placeholder="z. B. Butterfly">
@@ -536,8 +592,26 @@ function exPage(plan, ex) {
       </form>
       ${isNew ? '' : stats(ex)}
     </main>
-    <div class="bar">${isNew ? '' : `<button type="button" id="tr">Training ${ex.draft && day(ex.draft.t) === day(Date.now()) ? 'fortsetzen' : 'eintragen'}</button>`}<button class="primary" form="f">Speichern</button></div>`;
-  const redraw = () => exPage(plan, ex);
+    <div class="bar">${isNew ? '' : `<button type="button" id="tr" class="primary">Training ${ex.draft && day(ex.draft.t) === day(Date.now()) ? 'fortsetzen' : 'eintragen'}</button>`}<button id="sv"${isNew ? ' class="primary"' : ''} form="f">Speichern</button></div>`;
+  // Nur der Knopf, der gerade dran ist, hat die Akzentfarbe: „Training eintragen“, nach einer Änderung an den Feldern „Speichern“.
+  const form = app.querySelector('#f'), here = location.hash;
+  if (!isNew) form.oninput = () => {
+    const dirty = form.n.value.trim() !== ex.name || form.no.value.trim() !== (ex.note || '') || num(form.s.value) !== ex.sets
+      || num(form.r.value) !== ex.reps || (r1(num(form.w.value)) || 0) !== ex.weight;
+    app.querySelector('#sv').classList.toggle('primary', dirty);
+    app.querySelector('#tr').classList.toggle('primary', !dirty);
+  };
+  // Neu zeichnen und dabei behalten, was in den Feldern steht. t = gerade gespeichertes Training, es leuchtet kurz auf.
+  const redraw = t => {
+    if (location.hash !== here) return;
+    const vals = [...form.elements].map(e => e.value);
+    flip(() => exPage(plan, ex));
+    const f = app.querySelector('#f');
+    vals.forEach((v, i) => f.elements[i].value = v);
+    f.oninput();
+    const li = t && [...app.querySelectorAll('.entry')].find(e => e.dataset.id === String(t));
+    if (li) { li.classList.add('flash-up'); li.scrollIntoView({ block: 'nearest', behavior: calm.matches ? 'auto' : 'smooth' }); }
+  };
   app.querySelector('#tr')?.addEventListener('click', () => trainingSheet(ex, redraw));
   app.querySelectorAll('[data-sdel]').forEach(b => b.onclick = () => {
     const s = ex.sessions[+b.dataset.sdel];
@@ -563,14 +637,18 @@ function exPage(plan, ex) {
   if (hs) hs.onclick = () => {
     hq.hidden = !hq.hidden;
     hs.setAttribute('aria-expanded', !hq.hidden);
-    app.querySelector('main figure')?.toggleAttribute('hidden', !hq.hidden); // Treffer direkt unter dem Feld, nicht hinter der Tastatur
+    app.querySelector('#trend').toggleAttribute('hidden', !hq.hidden); // Treffer direkt unter dem Feld, nicht hinter der Tastatur
     if (hq.hidden) hq.value = '';
     filter();
     if (!hq.hidden) { hq.focus({ preventScroll: true }); hs.parentElement.scrollIntoView(); }
   };
+  if (ex) drawTrend(ex);
   if (hq) {
     hq.oninput = filter;
-    more.onclick = () => { fullLog = ex.id; filter(); };
+    more.onclick = () => {
+      fullLog = ex.id; filter();
+      [...app.querySelectorAll('.entry')].slice(LOG_SHORT).forEach((li, i) => anim(li, ENTER, 380, Math.min(i, 8) * 40));
+    };
     filter();
   }
   // Lange auf einen Eintrag im Verlauf drücken: Werte nachträglich ändern.
@@ -582,6 +660,7 @@ function exPage(plan, ex) {
     target.name = f.n.value.trim();
     target.note = f.no.value.trim();
     const ask = setVals(target, num(f.s.value), num(f.r.value), r1(num(f.w.value)));
+    if ((ask || isNew) && ret !== '#/fortschritt') flash[target.id] = { dir: 'up' };
     if (isNew) plan.exercises.push(target);
     save();
     const leave = () => { location.hash = ret; };
@@ -590,7 +669,7 @@ function exPage(plan, ex) {
 }
 
 // Ein Punkt pro Tag (der letzte Wert), sonst gibt es senkrechte Sprünge bei mehreren Änderungen am selben Tag.
-function perDay(pts) { return [...new Map(pts.map(p => [day(p[0]), p])).values()]; }
+function perDay(pts) { return [...new Map(pts.map(p => [new Date(p[0]).setHours(0, 0, 0, 0), p])).values()]; }
 const pct = g => signed(Math.abs(g) < 10 ? r1(g) : Math.round(g), ' %');
 // Score-Verlauf einer Übung aus den gewerteten Trainings, ein Punkt pro Tag. Leer, solange es keins gibt.
 const series = ex => perDay(ex.sessions.filter(s => !s.skip).map(s => [s.t, sessScore(s)]));
@@ -611,31 +690,47 @@ function trainingSheet(ex, done, edit) {
   let rows = (draft || today)?.sets.map(s => ({ ...s })) || Array.from({ length: ex.sets }, () => ({ reps: ex.reps, weight: ex.weight }));
   sheet(`<h3 tabindex="-1" autofocus>${esc(ex.name)}</h3>
     <p class="quick-now">${edit ? `Training vom ${day(edit.t)}` : `Stand ${ex.sets} × ${ex.reps} · ${wt(ex.weight)}`}</p>
-    <form id="tf"><div id="rows"></div>
+    <form id="tf"><div class="set head" aria-hidden="true"><span>Satz</span><span>Wdh</span><span>kg</span></div><div id="rows"></div>
       <button type="button" class="wide" id="more">+ Satz</button>
       <label for="tn">Notiz zum Training</label><textarea id="tn" rows="2" placeholder="z. B. Maximalgewicht getestet">${esc((draft || today)?.note || '')}</textarea>
       <label class="toggle"><input type="checkbox" id="ts" ${(draft || today)?.skip ? 'checked' : ''}><span>Nicht werten<small>Bleibt im Verlauf, zählt aber nicht für den Fortschritt</small></span></label>
       <button class="primary wide">${edit ? 'Änderung speichern' : 'Training speichern'}</button></form>`, (d, close) => {
-    d.addEventListener('close', done);
+    let saved;
+    d.addEventListener('close', () => done(saved));
     const box = d.querySelector('#rows'), note = d.querySelector('#tn'), skip = d.querySelector('#ts');
     const read = () => rows = rows.map((r, i) => ({
       reps: Math.max(1, Math.round(num(box.querySelector(`[name=r${i}]`).value)) || r.reps),
       weight: Math.max(0, r1(num(box.querySelector(`[name=w${i}]`).value)) || 0) }));
-    const draw = () => box.innerHTML = rows.map((r, i) => `<div class="set"><span>Satz ${i + 1}</span>
-      <input name="r${i}" type="number" inputmode="numeric" min="1" step="1" required value="${r.reps}" aria-label="Wiederholungen Satz ${i + 1}"><i>Wdh</i>
-      <input name="w${i}" inputmode="decimal" pattern="\\d{1,4}([.,]\\d)?" placeholder="KG" value="${r.weight ? kg(r.weight) : ''}" aria-label="Gewicht Satz ${i + 1} in kg"><i>kg</i>
+    const stepper = (input, name) => `<div class="step"><button type="button" data-st="-1" aria-label="${name} verringern">${I.minus}</button>${input}<button type="button" data-st="1" aria-label="${name} erhöhen">${I.plus}</button></div>`;
+    const draw = () => box.innerHTML = rows.map((r, i) => `<div class="set"><span>${i + 1}</span>
+      ${stepper(`<input name="r${i}" type="number" inputmode="numeric" min="1" step="1" required value="${r.reps}" aria-label="Wiederholungen Satz ${i + 1}">`, `Wiederholungen Satz ${i + 1}`)}
+      ${stepper(`<input name="w${i}" inputmode="decimal" pattern="\\d{1,4}([.,]\\d)?" placeholder="KG" value="${r.weight ? kg(r.weight) : ''}" aria-label="Gewicht Satz ${i + 1} in kg">`, `Gewicht Satz ${i + 1}`)}
       ${rows.length > 1 ? `<button type="button" class="icon" data-rm="${i}" aria-label="Satz ${i + 1} entfernen">${I.x}</button>` : '<span></span>'}</div>`).join('');
     const extra = () => ({ note: note.value.trim(), skip: skip.checked });
     const keep = () => { if (!edit) { read(); ex.draft = { t: Date.now(), sets: rows, ...extra() }; save(); } };
     draw();
+    // − und + neben jedem Wert: 1 Wdh oder 1 kg; 0 kg = leeres Feld (Körpergewicht).
+    holdable(d, '[data-st]', b => {
+      const input = b.parentElement.querySelector('input'), dir = +b.dataset.st, isKg = input.name[0] === 'w';
+      const was = num(input.value) || 0, v = isKg ? Math.max(0, r1(was + dir)) : Math.max(1, Math.round(was + dir));
+      if (v === was) return;
+      input.value = isKg ? (v ? kg(v) : '') : v;
+      buzz(8); keep();
+      anim(input, [{ transform: `translateY(${dir * 5}px)`, opacity: 0.5 }, {}], 180);
+    });
     box.oninput = note.oninput = skip.onchange = keep;
-    d.querySelector('#more').onclick = () => { read(); rows.push({ ...rows[rows.length - 1] }); draw(); keep(); };
-    box.onclick = e => { const b = e.target.closest('[data-rm]'); if (b) { read(); rows.splice(+b.dataset.rm, 1); draw(); keep(); } };
+    d.querySelector('#more').onclick = () => { read(); rows.push({ ...rows[rows.length - 1] }); draw(); keep(); anim(box.lastElementChild, ENTER, 650); };
+    box.onclick = e => { const b = e.target.closest('[data-rm]'); if (!b) return;
+      const i = +b.dataset.rm, h = box.children[0].offsetHeight + 8;
+      read(); rows.splice(i, 1); draw(); keep();
+      [...box.children].slice(i).forEach(r => anim(r, [{ transform: `translateY(${h}px)` }, {}], 600)); // die unteren rücken nach
+    };
     d.querySelector('#tf').onsubmit = e => {
       e.preventDefault(); read();
       const s = { t: edit ? edit.t : Date.now(), n: edit ? edit.n : ex.sets, sets: rows, ...extra() };
       ex.sessions = ex.sessions.filter(x => x !== today).concat(s).sort((a, b) => a.t - b.t);
       if (!edit) delete ex.draft;
+      saved = s.t; buzz(15);
       save(); close();
     };
   });
@@ -649,6 +744,9 @@ function stats(ex) {
   const entries = ex.sessions.map((s, i) => ({ t: s.t, sc: s.skip ? null : sessScore(s), i, s }));
   let last = null; // letztes gewertetes Training
   for (const x of entries) { x.d = last && x.sc !== null ? (x.sc / last.sc - 1) * 100 : null; if (x.sc !== null) last = x; }
+  // Bestwert: das Training, in dem der höchste Score zum ersten Mal erreicht wurde (erst ab zwei gewerteten Trainings).
+  const scored = entries.filter(x => x.sc !== null), top = Math.max(...scored.map(x => x.sc));
+  const best = scored.length > 1 ? scored.find(x => x.sc > top - 1e-9) : null;
   const items = entries.reverse().map(x => {
     const del = `<button class="icon" data-sdel="${x.i}" aria-label="Training vom ${day(x.t)} löschen">${I.x}</button>`;
     const delta = x.d === null ? '' : Math.abs(x.d) < 0.05 ? '<span class="delta">±0 %</span>'
@@ -656,14 +754,12 @@ function stats(ex) {
     const n = x.s.skip ? 0 : x.s.n;
     const body = `<ol class="sets">${x.s.sets.map((y, j) => `<li${j >= n ? ' class="off"' : ''}><span>Satz ${j + 1}</span>
       <span><b>${y.reps}</b> Wdh</span><span>${y.weight ? `<b>${kg(y.weight)}</b> kg` : '<b>KG</b>'}</span></li>`).join('')}</ol>${x.s.note ? `<p class="tnote">${esc(x.s.note)}</p>` : ''}`;
-    return `<li class="entry" data-s="${x.i}"><div class="eh"><time>${day(x.t)}</time>
-      <span class="sc">${x.sc === null ? 'ohne Wertung' : `Score ${kg(r1(x.sc))}`}</span>${delta}${del}</div>${body}</li>`;
+    return `<li class="entry" data-s="${x.i}" data-id="${x.t}"><div class="eh"><time>${day(x.t)}</time>
+      <span class="sc">${x.sc === null ? 'ohne Wertung' : `Score ${kg(r1(x.sc))}`}${x === best ? '<b class="best">Bestwert</b>' : ''}</span>${delta}${del}</div>${body}</li>`;
   }).join('');
-  const g = gainSince(ex, Date.now() - 30 * D);
-  const pts = series(ex);
   return `<div class="h2row"><h2>Verlauf</h2>${entries.length > 1 ? `<button class="icon" id="hs" aria-label="Verlauf durchsuchen" aria-expanded="false">${I.search}</button>` : ''}</div>
     <input id="hq" type="search" placeholder="Notiz oder Datum" aria-label="Verlauf durchsuchen" enterkeyhint="search" autocomplete="off" hidden>
-    ${pts.length > 1 ? chart(pts, ex.weight ? 'Score' : 'Wiederholungen', g === null ? '' : `Letzte 30 Tage <b>${pct(g)}</b>`) : ''}
+    <div id="trend"${best ? ` data-best="${best.t}"` : ''}></div>
     <ul class="log">${items}</ul>
     <button class="wide" id="older" hidden>Ältere anzeigen (${entries.length - LOG_SHORT})</button>
     <p class="empty" id="hn" hidden>Nichts gefunden.</p>
@@ -673,6 +769,30 @@ function stats(ex) {
 // Zeiträume gleitend. Jahr erst, wenn Daten älter als 30 Tage sind, Gesamt erst ab einem Jahr.
 const SPANS = { m: ['Monat', 30, 'in 30 Tagen'], y: ['Jahr', 365, 'in 12 Monaten'], all: ['Gesamt', Infinity, 'seit Start'] };
 let period = 'm';
+const spansFor = first => ['m', ...(Date.now() - first > 30 * D ? ['y'] : []), ...(Date.now() - first > 365 * D ? ['all'] : [])];
+
+// Umschalter „Monat | Jahr | Gesamt“, gilt gemeinsam für Fortschritts- und Übungsseite. Bei nur einem Zeitraum ausgeblendet.
+const seg = (avail, cur) => avail.length < 2 ? '' : `<div class="seg" role="tablist" aria-label="Zeitraum" style="--n:${avail.length};--k:${avail.indexOf(cur)}"><i class="pill"></i>${avail.map(k =>
+  `<button type="button" role="tab" aria-selected="${k === cur}" data-p="${k}">${SPANS[k][0]}</button>`).join('')}</div>`;
+function onSeg(avail, cur, redraw) {
+  app.querySelectorAll('[data-p]').forEach(b => b.onclick = () => {
+    period = b.dataset.p; redraw();
+    anim(app.querySelector('.pill'), [{ transform: `translateX(${avail.indexOf(cur) * 100}%)` }, {}], 360);
+  });
+}
+
+// Diagramm einer Übung im gewählten Zeitraum. Es beginnt mit dem Wert, der zu Beginn des Zeitraums galt, und reicht bis heute.
+function drawTrend(ex) {
+  const box = app.querySelector('#trend'), all = series(ex), now = Date.now();
+  if (all.length < 2) return;
+  const avail = spansFor(all[0][0]), cur = avail.includes(period) ? period : avail[avail.length - 1];
+  const [, days, text] = SPANS[cur], start = now - days * D, last = all[all.length - 1];
+  const pts = all.filter(p => p[0] > start);
+  if (all[0][0] <= start) pts.unshift([start, scoreAt(ex, start)]);
+  if (day(last[0]) !== day(now)) pts.push([now, last[1]]);
+  box.innerHTML = seg(avail, cur) + chart(pts, ex.weight ? 'Score' : 'Wiederholungen', `<b>${pct((last[1] / pts[0][1] - 1) * 100)}</b> ${text}`, '', +box.dataset.best);
+  onSeg(avail, cur, () => drawTrend(ex));
+}
 
 function progressPage() {
   const now = Date.now();
@@ -680,7 +800,7 @@ function progressPage() {
   const head = `<header>${back('#/')}<h1>Fortschritt</h1></header>`;
   if (!exs.length) { app.innerHTML = `${head}<main><p class="empty">Noch keine Trainings eingetragen.</p></main>`; return; }
   const oldest = Math.min(...exs.map(({ ex }) => series(ex)[0][0]));
-  const avail = ['m', ...(now - oldest > 30 * D ? ['y'] : []), ...(now - oldest > 365 * D ? ['all'] : [])];
+  const avail = spansFor(oldest);
   if (!avail.includes(period)) period = 'm';
   const [, days, text] = SPANS[period];
   const start = period === 'all' ? oldest : now - days * D;
@@ -706,14 +826,26 @@ function progressPage() {
 
   app.innerHTML = `${head}
     <main>
-      ${avail.length > 1 ? `<div class="seg" role="tablist" aria-label="Zeitraum">${avail.map(k =>
-        `<button role="tab" aria-selected="${k === period}" data-p="${k}">${SPANS[k][0]}</button>`).join('')}</div>` : ''}
+      ${seg(avail, period)}
       ${chart(total.pts, 'Alle Übungen', `<b>${pct(total.gain)}</b> ${text}`, ' %')}
       ${plans.length > 1 ? `<h2>Pläne</h2>${ranking(plans)}` : ''}
       <h2>Übungen</h2>${ranking(rows)}
       <p class="hint">Die Werte vergleichen den Score deiner Trainings. Jede Übung zählt gleich viel.</p>
     </main>`;
-  app.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { period = b.dataset.p; progressPage(); });
+  onSeg(avail, period, progressPage);
+  countUp(app.querySelectorAll('.rval'));
+}
+
+// Prozentwerte zählen hoch, während die Balken wachsen.
+function countUp(els) {
+  if (calm.matches) return;
+  const t0 = performance.now();
+  const tick = now => {
+    const p = Math.min(1, Math.max(0, now - t0) / 700), k = 1 - (1 - p) ** 4;
+    els.forEach(e => e.textContent = pct(+e.dataset.n * k));
+    if (p < 1 && els[0]?.isConnected) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
 }
 
 // Rangliste mit Balken ab einer gemeinsamen Nulllinie: Zuwachs grün nach rechts, Rückschritt grau nach links.
@@ -722,9 +854,9 @@ function ranking(items) {
   const span = max - min || 1, z = -min / span * 100;
   return `<ul class="rank">${items.map((it, i) => {
     const w = Math.abs(it.gain) / span * 100, left = it.gain >= 0 ? z : z - w;
-    const body = `<span class="rname">${esc(it.name)}${it.note ? `<small class="stall">${it.note}</small>` : ''}</span>
+    const body = `<span class="rname"><span class="t">${esc(it.name)}</span>${it.note ? `<small class="stall">${it.note}</small>` : ''}</span>
       <span class="track">${min < 0 ? `<i class="zero" style="left:${z}%"></i>` : ''}<span class="fill${it.gain < 0 ? ' neg' : ''}" style="left:${left}%;width:${w}%;--i:${Math.min(i, 8)}"></span></span>
-      <span class="rval">${pct(it.gain)}</span>`;
+      <span class="rval" data-n="${it.gain}">${pct(it.gain)}</span>`;
     return `<li>${it.href ? `<a class="rrow" href="${it.href}">${body}</a>` : `<div class="rrow">${body}</div>`}</li>`;
   }).join('')}</ul>`;
 }
@@ -757,7 +889,7 @@ function trend(pts) {
 
 // Linie aus [Zeit, Wert]-Paaren, darunter ein Hauch Fläche, gestrichelt der Trend. Zeichnet sich beim Öffnen,
 // Antippen oder Wischen zeigt Datum und Wert oben rechts.
-function chart(pts, title, note, unit = '') {
+function chart(pts, title, note, unit = '', best) {
   const W = 320, H = 140, L = unit ? 42 : 34, R = 8, T = 10, B = 22;
   const fmt = v => unit ? pct(v) : kg(r1(v));
   const fit = trend(pts);
@@ -779,6 +911,7 @@ function chart(pts, title, note, unit = '') {
     <text x="${L - 6}" y="${y(d1) + 4}" text-anchor="end">${fmt(d1)}</text>
     ${d1 > d0 ? `<text x="${L - 6}" y="${y(d0) + 4}" text-anchor="end">${fmt(d0)}</text>` : ''}
     <text x="${L}" y="${H - 6}">${day(t0)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${day(t1)}</text>
+    ${pts.filter(([t]) => t === best).map(([t, v]) => `<circle class="bestdot" cx="${x(t)}" cy="${y(v)}" r="4.5" fill="var(--card)" stroke="var(--acc)" stroke-width="2.5"/>`).join('')}
     <g class="cursor"><line class="cl" y1="${T}" y2="${H - B}" stroke="#9aa0ab"/><circle class="cd" r="4.5" fill="var(--acc)" stroke="#22252c" stroke-width="2"/></g>
   </svg></figure>`;
 }
